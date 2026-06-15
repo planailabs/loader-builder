@@ -143,8 +143,8 @@ pub fn current_platform() -> &'static str {
 /// The build targets this manifest scheme knows, as drive-path group segments.
 pub const KNOWN_TARGET_KEYS: &[&str] = &["linux-x64", "linux-arm64", "win-x64", "mac-arm64"];
 
-/// The optional-feature catalog: `(name, enabled_by_default)`. A manifest entry
-/// tagged with a feature is only wanted when that feature is enabled in
+// The optional-feature catalog: `(name, enabled_by_default)`. A manifest entry
+// tagged with a feature is only wanted when that feature is enabled in
 // platforms.json; entries without a feature are core (always wanted). Features
 // NOT enabled by default are never downloaded until the user turns them on.
 //

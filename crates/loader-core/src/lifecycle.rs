@@ -415,8 +415,14 @@ impl Ctx {
     /// from the mounted trees) → the component mounts. Then decide apply vs flush.
     fn teardown(&mut self, project: &mut dyn Project) -> Phase {
         kill_spinner(&self.spinner);
+        // Quitting splash — stopping services + unmounting components takes a moment;
+        // show feedback so the window/app closing doesn't look like a hang.
+        if let Some(s) = show_splash(SplashOpts { text: &crate::i18n::t("quitting", project.brand()), progress: false, brand: project.brand() }) {
+            *self.spinner.lock().unwrap() = Some(s);
+        }
         project.teardown_session();
         teardown(&self.mounts);
+        kill_spinner(&self.spinner);
         if !self.in_fhs && self.apply_requested.load(Ordering::SeqCst) {
             Phase::Apply
         } else {
