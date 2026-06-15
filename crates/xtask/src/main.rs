@@ -485,13 +485,15 @@ fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs) -> Result<()> {
     }
     loop {
         std::thread::sleep(std::time::Duration::from_secs(a.poll_interval));
-        let st: StatusResp = client
-            .get(format!("{base}/api/v1/deploy/{webspace}/{}", up.deployment_id))
+        let resp = client
+            .get(format!("{base}/api/v1/deploy/{webspace}/status"))
             .bearer_auth(&a.token)
             .send()
-            .context("polling status")?
-            .json()
-            .context("decoding status")?;
+            .context("polling status")?;
+        if !resp.status().is_success() {
+            bail!("status poll failed ({}) — bad token or webspace?", resp.status());
+        }
+        let st: StatusResp = resp.json().context("decoding status")?;
         eprintln!("  status: {}", st.status);
         match st.status.as_str() {
             "success" | "deployed" | "ready" => {
