@@ -404,6 +404,22 @@ pub fn ensure_dir(p: PathBuf) -> PathBuf {
     p
 }
 
+/// The leaf dir name under the OS cache base (`<base>/<name>`). Product-specific —
+/// set once at startup from [`crate::lifecycle::Project::cache_dir_name`] (the
+/// lifecycle does this; a consumer with pre-lifecycle cache_root() callers — e.g.
+/// CLI subcommands — should call this in `main` first). Defaults to `plan-ai`.
+static CACHE_DIR_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Set the cache leaf dir name (see [`CACHE_DIR_NAME`]). First call wins; later
+/// calls (and calls after any `cache_root()`) are ignored, so set it before use.
+pub fn set_cache_dir_name(name: &str) {
+    let _ = CACHE_DIR_NAME.set(name.to_string());
+}
+
+fn cache_dir_name() -> &'static str {
+    CACHE_DIR_NAME.get().map(String::as_str).unwrap_or("plan-ai")
+}
+
 pub fn cache_root() -> PathBuf {
     if let Some(c) = std::env::var_os("PLANAI_CACHE") {
         return PathBuf::from(c);
@@ -417,7 +433,7 @@ pub fn cache_root() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
     };
-    base.unwrap_or_else(std::env::temp_dir).join("plan-ai")
+    base.unwrap_or_else(std::env::temp_dir).join(cache_dir_name())
 }
 
 /// Flush filesystem write buffers to disk on exit, so data the stack wrote to the
@@ -752,14 +768,17 @@ fn in_path(bin: &str) -> bool {
 pub struct SplashOpts<'a> {
     pub text: &'a str,
     pub progress: bool,
+    /// Product brand — the dialog/notification title, and the brand filled into the
+    /// localized default when `text` is empty. Pass [`crate::lifecycle::Project::brand`].
+    pub brand: &'a str,
 }
 
 #[cfg(target_os = "linux")]
 fn spawn_system_progress_dialog(opts: SplashOpts) -> Option<std::process::Child> {
     use std::io::IsTerminal;
     use std::process::Stdio;
-    let title = "plan.ai";
-    let text = if opts.text.is_empty() { "Starting…".to_string() } else { opts.text.to_string() };
+    let title = opts.brand;
+    let text = if opts.text.is_empty() { crate::i18n::t("starting-preparing", opts.brand) } else { opts.text.to_string() };
     let have_display = ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()
         .any(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false));
@@ -938,8 +957,8 @@ fn fallback_splash(opts: SplashOpts) -> Splash {
     if let Some(s) = term_splash(opts) {
         return s;
     }
-    let text = if opts.text.is_empty() { "Starting…".to_string() } else { opts.text.to_string() };
-    notify("plan.ai", &text);
+    let text = if opts.text.is_empty() { crate::i18n::t("starting-preparing", opts.brand) } else { opts.text.to_string() };
+    notify(opts.brand, &text);
     log("splash: no GUI/dialog/tty available — showed a desktop notification");
     Splash::Notify
 }

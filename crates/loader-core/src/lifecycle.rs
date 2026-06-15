@@ -50,6 +50,15 @@ pub trait Project: Send {
     /// The product brand — the notification title, and the `{$brand}` filled into every
     /// localized lifecycle string (provisioning / applying / safe-to-unplug / …).
     fn brand(&self) -> &str;
+    /// The leaf directory name under the OS cache base for this product's host-local
+    /// cache (`~/.cache/<name>`, `%LOCALAPPDATA%\<name>`, `~/Library/Caches/<name>`) —
+    /// the mount/tools dir, the instance lock, the usbd runtime dir. Defaults to the
+    /// framework's `plan-ai`; override per product. [`run`] applies it before the
+    /// lifecycle touches the cache (see [`crate::set_cache_dir_name`] for callers that
+    /// run before the lifecycle, e.g. CLI subcommands).
+    fn cache_dir_name(&self) -> &str {
+        "plan-ai"
+    }
     /// Mount the components on the host (set the child env, push Mounts, resolve the
     /// app dir). Return `false` to abort the run (a required mount failed). On the FHS
     /// child (`ctx.in_fhs`) this only resolves the app dir from the inherited resources.
@@ -185,6 +194,8 @@ impl Ctx {
 
 /// Drive the machine to completion. Never returns.
 pub fn run(mut ctx: Ctx, mut project: Box<dyn Project>) -> ! {
+    // Pin the cache dir name from the product before any cache_root() use below.
+    crate::set_cache_dir_name(project.cache_dir_name());
     let mut phase = if ctx.in_fhs { Phase::Prepare } else { Phase::Provision };
     loop {
         log(&format!("lifecycle: {phase:?}"));
@@ -213,7 +224,7 @@ impl Ctx {
             log("no components on the drive — provisioning from the update server");
         }
         let brand = project.brand().to_string();
-        if let Some(s) = show_splash(SplashOpts { text: &crate::i18n::t("provisioning", &brand), progress: true }) {
+        if let Some(s) = show_splash(SplashOpts { text: &crate::i18n::t("provisioning", &brand), progress: true, brand: &brand }) {
             *self.spinner.lock().unwrap() = Some(s);
         }
         let prog_stop = Arc::new(AtomicBool::new(false));
@@ -263,7 +274,7 @@ impl Ctx {
                 prog_stop.store(true, Ordering::Relaxed);
                 let _ = prog.join();
                 kill_spinner(&self.spinner); // close the download gauge before apply's own
-                apply::run(&self.updater, &crate::i18n::t("applying-update", &brand))
+                apply::run(&self.updater, &crate::i18n::t("applying-update", &brand), &brand)
             }
             Err(e) => {
                 prog_stop.store(true, Ordering::Relaxed);
@@ -300,7 +311,7 @@ impl Ctx {
         }
 
         // Splash ASAP — it covers the slow first-run mount/extract below.
-        if let Some(splash) = show_splash(SplashOpts { text: &crate::i18n::t("starting-preparing", project.brand()), progress: false }) {
+        if let Some(splash) = show_splash(SplashOpts { text: &crate::i18n::t("starting-preparing", project.brand()), progress: false, brand: project.brand() }) {
             *self.spinner.lock().unwrap() = Some(splash);
         }
 
@@ -322,7 +333,7 @@ impl Ctx {
             }
         }
         // Finish any update apply a prior run left mid-way (before mounting what it replaces).
-        apply::resume_if_interrupted(&crate::i18n::t("applying-update", project.brand()));
+        apply::resume_if_interrupted(&crate::i18n::t("applying-update", project.brand()), project.brand());
         let root = cache_root().join("root");
         let dist = root.join("dist");
         let tools = root.join("tools");
@@ -419,9 +430,9 @@ impl Ctx {
     fn apply(&mut self, project: &mut dyn Project) -> Phase {
         let text = crate::i18n::t("applying-update", project.brand());
         self.applied = if self.updater.pending.lock().unwrap().is_some() {
-            apply::run(&self.updater, &text)
+            apply::run(&self.updater, &text, project.brand())
         } else {
-            apply::resume_if_interrupted(&text)
+            apply::resume_if_interrupted(&text, project.brand())
         };
         Phase::Flush
     }

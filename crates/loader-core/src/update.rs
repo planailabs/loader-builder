@@ -411,7 +411,7 @@ pub async fn check_and_predownload(up: Handle) {
 /// PLANAI_PORTABLE_ROOT + PLANAI_CACHE + a local update server.
 pub fn self_update(brand: &str) -> i32 {
     let applying = crate::i18n::t("applying-update", brand);
-    crate::apply::resume_if_interrupted(&applying);
+    crate::apply::resume_if_interrupted(&applying, brand);
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
@@ -424,7 +424,7 @@ pub fn self_update(brand: &str) -> i32 {
     let st = up.status();
     crate::log(&format!("self-update: state={:?} {}/{}", st.state, st.done, st.total));
     if st.state == UpdateState::Ready {
-        let applied = crate::apply::run(&up, &applying);
+        let applied = crate::apply::run(&up, &applying, brand);
         crate::log(&format!("self-update: applied={applied}"));
         return if applied { 0 } else { 1 };
     }
