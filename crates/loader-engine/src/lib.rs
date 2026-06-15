@@ -696,36 +696,50 @@ mod tests {
         assert!(cfg.components.iter().any(|c| c.name == "ollama"));
     }
 
-    /// Byte-parity: rendering the project's loader.toml for linux-x64 (with the
-    /// scripts in-tree at `scripts/`) reproduces the committed build.ninja exactly —
-    /// proving the data-driven engine matches the historical hand-written graph.
+    /// Structural soundness of the rendered graph (robust — no dependency on a
+    /// freshly-regenerated, gitignored build.ninja): the engine renders the project's
+    /// loader.toml for linux-x64 without panic, into a well-formed ninja graph — the
+    /// rules + a `default` line, the expected leaf/component/bundle edges, no duplicate
+    /// `build` outputs, and every `stamp`-edge dependency has a producing edge.
     #[test]
-    fn renders_linux_x64_identical_to_committed_build_ninja() {
+    fn renders_sound_graph() {
         let Some(root) = repo_root() else {
-            eprintln!("skipping parity: project tree not present");
+            eprintln!("skipping: project tree not present");
             return;
-        };
-        let want = match std::fs::read_to_string(root.join("build.ninja")) {
-            Ok(w) => w,
-            Err(_) => {
-                eprintln!("skipping parity: build.ninja not generated yet (run `xtask gen-ninja`)");
-                return;
-            }
         };
         let cfg = parse(&std::fs::read_to_string(root.join("loader.toml")).unwrap()).unwrap();
         let (srcs, tree) = fs_src_fns(root.clone());
         let f = SrcFns { srcs: &srcs, tree: &tree };
-        // The committed build.ninja is the cut-over graph (loader scripts vendored
-        // under third_party/loader/scripts); render with the same loader_dir.
-        let got = render(&cfg, &["linux-x64".to_string()], "third_party/loader/scripts", &f);
-        if got != want {
-            // Print a focused first-difference for debugging.
-            for (i, (g, w)) in got.lines().zip(want.lines()).enumerate() {
-                if g != w {
-                    panic!("build.ninja mismatch at line {}:\n got:  {g}\n want: {w}", i + 1);
-                }
+        let g = render(&cfg, &["linux-x64".to_string()], "third_party/loader/scripts", &f);
+
+        assert!(g.contains("rule stamp") && g.contains("rule gen"), "missing rules");
+        assert!(g.trim_end().ends_with("default image"), "missing/!last `default image`");
+        // representative edges from the linux-x64 graph
+        for needle in [
+            "build dist/.ninja/download.stamp:",
+            "build dist/.ninja/comp-ollama-linux-amd64.stamp:",
+            "build dist/.ninja/comp-runtime-linux-x64.stamp:",
+            "build dist/.ninja/components.stamp:",
+            "build dist/.ninja/bundle-linux-x64.stamp:",
+            "build dist/plan-ai-usb.img: gen",
+            "third_party/loader/scripts/nix-component.sh", // loader-script prefix applied
+            "./scripts/fetch-vendor.sh",                   // project script stays ./scripts
+        ] {
+            assert!(g.contains(needle), "rendered graph missing: {needle}");
+        }
+        // collect declared outputs; no duplicates, and every stamp dep is produced.
+        let mut outputs = std::collections::HashSet::new();
+        for line in g.lines().filter(|l| l.starts_with("build ")) {
+            let head = line.trim_start_matches("build ").split(':').next().unwrap();
+            for out in head.split_whitespace() {
+                assert!(outputs.insert(out.to_string()), "duplicate build output: {out}");
             }
-            panic!("build.ninja length mismatch: got {} lines, want {} lines", got.lines().count(), want.lines().count());
+        }
+        for line in g.lines().filter(|l| l.starts_with("build ") && l.contains(": stamp")) {
+            let after = line.split(": stamp").nth(1).unwrap_or("");
+            for dep in after.split_whitespace().filter(|d| d.ends_with(".stamp")) {
+                assert!(outputs.contains(dep), "stamp dep with no producer: {dep}");
+            }
         }
     }
 }
