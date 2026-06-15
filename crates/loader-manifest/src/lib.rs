@@ -15,6 +15,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// The auto-updater's runtime status DTOs (the generic updater↔UI contract).
+pub mod update;
+pub use update::{UpdateState, UpdateStatus};
+
 /// A reasonable default update server when a manifest carries none. Projects set
 /// their own via `[manifest].update_url` in `loader.toml` → [`generate`]'s arg.
 pub const DEFAULT_UPDATE_URL: &str = "https://usb-update.plan.ai";
