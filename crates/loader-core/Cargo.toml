@@ -2,15 +2,19 @@
 name = "loader-core"
 version = "0.1.0"
 edition = "2021"
-description = "Project-agnostic loader runtime: shared HTTP client (net) + the FHS-entry, component-mount, pool-discovery, splash, cache/lock substrate. The consuming launcher re-exports these and drives them; project specifics (electron/control-plane/UI/flavour-detection/update) stay in the launcher."
+description = "Project-agnostic loader runtime: shared HTTP client (net), the FHS-entry / component-mount / pool-discovery / splash / cache+lock substrate, and the crash-safe self-updater (update + apply). The consuming launcher re-exports these and drives them; project specifics (electron/control-plane/UI/flavour-detection/i18n) stay in the launcher."
 
 [dependencies]
+loader-manifest = { path = "../loader-manifest" }
 anyhow = "1"
 futures-util = "0.3"
 sha2 = "0.10"
-tokio = { version = "1", features = ["io-util", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "fs", "time", "rt", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "stream", "gzip", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 which = "7"
 fs2 = "0.4"
 notify-rust = "4"
+zip = { version = "8.6.0", default-features = false, features = ["deflate"] }

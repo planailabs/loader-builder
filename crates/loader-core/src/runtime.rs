@@ -354,6 +354,30 @@ pub fn acquire_instance_lock() -> Result<std::fs::File, bool> {
     }
 }
 
+/// The prepared component tree (`PLANAI_RESOURCES`), where the mounted components
+/// (runtime/ ollama/ ow-assets/ …) live. Falls back to `dist` for dev layouts.
+pub fn resources_root() -> PathBuf {
+    std::env::var_os("PLANAI_RESOURCES").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dist"))
+}
+
+/// The writable USB-side root holding models/ + data/ (`PLANAI_PORTABLE_ROOT`); else
+/// the launcher's own dir. The update apply + relaunch resolve the drive through this.
+pub fn portable_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("PLANAI_PORTABLE_ROOT") {
+        return PathBuf::from(p);
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Create `p` (best-effort) and return it.
+pub fn ensure_dir(p: PathBuf) -> PathBuf {
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+
 pub fn cache_root() -> PathBuf {
     if let Some(c) = std::env::var_os("PLANAI_CACHE") {
         return PathBuf::from(c);
