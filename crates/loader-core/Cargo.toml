@@ -2,7 +2,7 @@
 name = "loader-core"
 version = "0.1.0"
 edition = "2021"
-description = "Project-agnostic loader runtime: shared HTTP client + (incrementally) the FHS-entry, component-mount, splash and update machinery the consuming launcher drives. The project supplies its electron/control-plane/UI specifics; this crate carries the reusable substrate."
+description = "Project-agnostic loader runtime: shared HTTP client (net) + the FHS-entry, component-mount, pool-discovery, splash, cache/lock substrate. The consuming launcher re-exports these and drives them; project specifics (electron/control-plane/UI/flavour-detection/update) stay in the launcher."
 
 [dependencies]
 anyhow = "1"
@@ -11,3 +11,6 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "stream", "gzip", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+which = "7"
+fs2 = "0.4"
+notify-rust = "4"
