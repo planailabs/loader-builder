@@ -32,6 +32,8 @@ enum Cmd {
     ImagePrep(ImagePrepArgs),
     /// (Re)write build.ninja describing the whole artifact graph.
     GenNinja,
+    /// (Re)write the Makefile from loader.toml [make] (committed; triggers xtask).
+    GenMakefile,
     /// (Re)write build.ninja then run ninja for the given targets (default: image).
     Build { targets: Vec<String> },
     /// Upload an already-built update tarball to a web-agency webspace.
@@ -108,6 +110,7 @@ fn main() -> Result<()> {
             eprintln!("==> wrote build.ninja");
             Ok(())
         }
+        Cmd::GenMakefile => gen_makefile(),
         Cmd::Build { targets } => build(targets),
         Cmd::Upload(a) => upload(a),
     }
@@ -182,6 +185,15 @@ fn write_ninja() -> Result<()> {
     let f = loader_engine::SrcFns { srcs: &srcs, tree: &tree };
     let ninja = loader_engine::render(&cfg, &targets, &loader_dir(), &f);
     std::fs::write(root.join("build.ninja"), ninja).context("writing build.ninja")?;
+    Ok(())
+}
+
+fn gen_makefile() -> Result<()> {
+    let (cfg, root) = load_cfg()?;
+    let mk = loader_engine::render_makefile(&cfg).map_err(|e| anyhow::anyhow!(e))?;
+    let out = root.join("Makefile");
+    std::fs::write(&out, mk).with_context(|| format!("writing {}", out.display()))?;
+    eprintln!("==> wrote {}", out.display());
     Ok(())
 }
 
