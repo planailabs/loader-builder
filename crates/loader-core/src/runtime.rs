@@ -221,16 +221,20 @@ pub fn is_nixos() -> bool {
         && (Path::new("/etc/NIXOS").exists() || Path::new("/run/current-system/sw").exists())
 }
 
+/// Are we the copy re-executed inside the NixOS FHS sandbox (`PLANAI_FHS_REEXEC`)? The
+/// host parent already took the run lock and mounted the components, so the child only
+/// walks the stack. Always false off NixOS — the var is set solely by [`maybe_run_in_fhs`].
+pub fn in_fhs() -> bool {
+    std::env::var_os("PLANAI_FHS_REEXEC").is_some()
+}
+
 /// NixOS FHS entry: squashfuse-mount (or extract) the FHS-closure store, then in an
 /// outer bubblewrap namespace provide it as /nix/store and re-exec OURSELF as a child
 /// (PLANAI_FHS_REEXEC=1). Returns the child's exit code, or None when the FHS path
 /// doesn't apply / can't be set up (caller runs bare).
 #[cfg(target_os = "linux")]
 pub fn maybe_run_in_fhs(exe: &Path, comp: Option<&Path>, spinner: &SpinnerHandle) -> Option<i32> {
-    if std::env::var_os("PLANAI_FHS_REEXEC").is_some()
-        || std::env::var_os("PLANAI_DEV").is_some()
-        || !is_nixos()
-    {
+    if in_fhs() || std::env::var_os("PLANAI_DEV").is_some() || !is_nixos() {
         return None;
     }
     let comp = comp?;
