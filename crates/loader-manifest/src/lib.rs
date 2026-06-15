@@ -145,12 +145,14 @@ pub const KNOWN_TARGET_KEYS: &[&str] = &["linux-x64", "linux-arm64", "win-x64", 
 
 /// The optional-feature catalog: `(name, enabled_by_default)`. A manifest entry
 /// tagged with a feature is only wanted when that feature is enabled in
-/// platforms.json; entries without a feature are core (always wanted). Features
-/// NOT enabled by default are never downloaded until the user turns them on.
-/// `mgmt` has no components of its own — it toggles BEHAVIOR (the SPA's Config
-/// tab + the usb daemon's networked parts, formerly the build-time `future` flag).
-pub const KNOWN_FEATURES: &[(&str, bool)] =
-    &[("openwebui", true), ("hermes", false), ("llamacpp", false), ("mgmt", false)];
+// platforms.json; entries without a feature are core (always wanted). Features
+// NOT enabled by default are never downloaded until the user turns them on.
+//
+// KNOWN_FEATURES is the SINGLE SOURCE in `loader.toml` (`[[feature]]` name+default):
+// the flake passes it as `PLANAI_FEATURES="name=0|1 …"` and `build.rs` bakes it into
+// the const (a fallback keeps bare `cargo`/tests building). Add/remove a feature by
+// editing loader.toml only.
+include!(concat!(env!("OUT_DIR"), "/features.rs"));
 
 /// The feature set a drive starts with (every default-on feature).
 pub fn default_features() -> Vec<String> {
