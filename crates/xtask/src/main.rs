@@ -157,7 +157,9 @@ fn classify_table(cfg: &Config) -> ClassifyTable {
         group_targets: cfg.targets.known.clone(),
         substring: cfg.manifest.classify.substring.clone(),
         tools_targets: cfg.manifest.classify.tools.clone(),
-        feature: cfg.manifest.feature_classify.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        // Derived from each [[component]].feature (declared at the build step), merged
+        // with any explicit [manifest.feature_classify] overrides — no basename guessing.
+        feature: cfg.feature_classify_table(),
     }
 }
 

@@ -86,9 +86,11 @@ scripts/             The generic packing scripts (run as ninja leaves). They hon
 The engine deserializes it into `loader_engine::Config`. Sections:
 
 - **`[manifest]`** — `product`, `update_url`, `[manifest.classify]` (`exact`/`substring`/
-  `tools` → platform classification), `[manifest.feature_classify]` (feature → basename
-  prefixes), `[manifest.image_prep]` (default-off dropping + platforms.json seeding),
-  `[manifest.upload]`.
+  `tools` → platform classification), `[manifest.image_prep]` (default-off dropping +
+  platforms.json seeding), `[manifest.upload]`. Feature tagging is **derived from each
+  `[[component]].feature`** (the build step is authoritative — no basename guessing; see
+  `Config::feature_classify_table`); `[manifest.feature_classify]` is optional and merged
+  on top only to override or cover files no component produces.
 - **`[layout]`** — launcher artifact names per target, image name, volume label, the
   drive-root dir names (consumed by `bundle.sh` / `make-usb-image.sh`).
 - **`[targets]`** — `known`, `select_env` (the env knob, e.g. `PLANAI_PLATFORMS`),
