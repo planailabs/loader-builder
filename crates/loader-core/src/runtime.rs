@@ -594,9 +594,7 @@ pub fn link_override(dir: &Path, dest: &Path) -> std::io::Result<MountKind> {
     std::os::unix::fs::symlink(dir, dest)?;
     #[cfg(windows)]
     {
-        let junction = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dest).arg(dir)
-            .status().map(|s| s.success()).unwrap_or(false);
-        if !junction {
+        if !make_junction(dest, dir) {
             std::os::windows::fs::symlink_dir(dir, dest).or_else(|_| copy_dir(dir, dest))?;
         }
     }
@@ -614,6 +612,24 @@ pub fn provide_or_override(comp: &Path, base: &str, dest: &Path, slot: &str, too
     }
 }
 
+/// Create a directory junction at `dest` -> `src` via `cmd /C mklink /J`, returning
+/// whether it took. `cmd` treats `/` as a switch introducer, so a forward-slashed path
+/// (e.g. a pool resolved with `/`-separators, as when the launcher is run from a
+/// forward-slashed cwd) makes mklink read `/Users`, `/foo` as invalid switches and the
+/// junction silently fails — so we feed it BACKSLASH-separated paths. (The Rust symlink/
+/// copy fallbacks accept either separator, so only the cmd builtin needs this.)
+#[cfg(target_os = "windows")]
+fn make_junction(dest: &Path, src: &Path) -> bool {
+    let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
+    Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(win(dest))
+        .arg(win(src))
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Make a component available at `dest`. Returns how it was provided (for teardown).
 pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_extract: bool) -> std::io::Result<MountKind> {
     #[cfg(target_os = "windows")]
@@ -622,13 +638,7 @@ pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_ext
         if dir.is_dir() {
             let _ = fs::remove_dir_all(dest);
             if let Some(parent) = dest.parent() { let _ = fs::create_dir_all(parent); }
-            let junction = Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(dest)
-                .arg(&dir)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+            let junction = make_junction(dest, &dir);
             if junction {
                 log(&format!("{base}: directory junction (used in place)"));
                 return Ok(MountKind::None);
