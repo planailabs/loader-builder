@@ -505,7 +505,7 @@ fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs) -> Result<()> {
 }
 
 fn whoami(client: &reqwest::blocking::Client, base: &str, token: &str) -> Result<Whoami> {
-    let resp = client.get(format!("{base}/api/v1/whoami")).bearer_auth(token).send().context("whoami request failed")?;
+    let resp = client.get(format!("{base}/api/v1/deploy/whoami")).bearer_auth(token).send().context("whoami request failed")?;
     if !resp.status().is_success() {
         bail!("whoami failed ({}) — bad token?", resp.status());
     }
