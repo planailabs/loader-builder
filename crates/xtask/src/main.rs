@@ -190,7 +190,12 @@ fn build(mut targets: Vec<String>) -> Result<()> {
     if targets.is_empty() {
         targets.push("image".into());
     }
-    run(Command::new("ninja").arg("-f").arg("build.ninja").args(&targets)).context("ninja build")
+    // Export PLANAI_REPO_ROOT so the vendored loader scripts (third_party/loader/scripts)
+    // keep REPO_ROOT = the project root rather than re-rooting to the submodule via
+    // $SCRIPT_DIR/.. (see scripts/lib.sh). The engine already runs from the project root.
+    let mut cmd = Command::new("ninja");
+    cmd.env("PLANAI_REPO_ROOT", repo_root()).arg("-f").arg("build.ninja").args(&targets);
+    run(&mut cmd).context("ninja build")
 }
 
 // ─────────────────────────── components manifest ───────────────────────────
