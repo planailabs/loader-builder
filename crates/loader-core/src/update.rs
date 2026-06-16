@@ -449,7 +449,10 @@ mod tests {
             exec: false,
             platforms: plats.iter().map(|s| s.to_string()).collect(),
             target: None,
-            feature: loader_manifest::ClassifyTable::plan_ai_default().classify_feature(path),
+            // These local_for_plan tests use only core artifacts (no feature gating),
+            // so feature is None. Production tags features from the bundler's group
+            // manifests (loader_manifest::generate), never from basenames.
+            feature: None,
         }
     }
 

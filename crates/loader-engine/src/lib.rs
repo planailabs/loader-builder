@@ -92,8 +92,6 @@ pub struct ManifestId {
     #[serde(default)]
     pub classify: ClassifySpec,
     #[serde(default)]
-    pub feature_classify: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
     pub image_prep: Option<toml::Value>,
     #[serde(default)]
     pub upload: Option<toml::Value>,
@@ -153,8 +151,9 @@ pub struct Step {
 pub struct Component {
     pub name: String,
     /// The optional feature this component's outputs belong to. Empty or "core" =
-    /// no feature (always wanted). Drives manifest feature-tagging authoritatively —
-    /// no basename guessing. See `Config::feature_classify_table`.
+    /// no feature (always wanted). Used by image-prep to prune default-off features,
+    /// and emitted by the bundler into each component group's manifest.json so the
+    /// update manifest tags files authoritatively (no basename guessing).
     #[serde(default)]
     pub feature: String,
     #[serde(default)]
@@ -300,45 +299,6 @@ impl Config {
         }
     }
 
-    /// Feature → output-basename-prefix(es), derived from the `[[component]].feature`
-    /// declared at the build step (authoritative — no basename guessing). A component
-    /// whose feature is empty or "core" contributes nothing (its files are core/None).
-    /// Any explicit `[manifest.feature_classify]` entries are merged on top, so a
-    /// project keeps an escape hatch for files no component produces (or to split a
-    /// component's outputs across features by overriding specific prefixes).
-    pub fn feature_classify_table(&self) -> Vec<(String, Vec<String>)> {
-        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for c in &self.components {
-            if c.feature.is_empty() || c.feature == "core" {
-                continue;
-            }
-            for p in self.component_tag_prefixes(c) {
-                map.entry(c.feature.clone()).or_default().push(p);
-            }
-        }
-        for (f, prefixes) in &self.manifest.feature_classify {
-            map.entry(f.clone()).or_default().extend(prefixes.iter().cloned());
-        }
-        for v in map.values_mut() {
-            v.sort();
-            v.dedup();
-        }
-        map.into_iter().collect()
-    }
-
-    /// The output-basename prefix(es) a component's files match (for feature tagging).
-    /// Explicit `out` (the shared sqfs/dmg) → its basename stem; per shared-os → each
-    /// format's out stem; per target/flavour → `<name>-`; else (a shared pack) → `<name>`.
-    fn component_tag_prefixes(&self, c: &Component) -> Vec<String> {
-        if let Some(out) = &c.out {
-            return vec![basename_stem(out)];
-        }
-        match c.per.as_str() {
-            "shared-os" => c.format.values().filter_map(|f| f.out.as_deref()).map(basename_stem).collect(),
-            "target" | "flavour" => vec![format!("{}-", c.name)],
-            _ => vec![c.name.clone()],
-        }
-    }
 
     fn active_oses(&self, targets: &[String]) -> Vec<&'static str> {
         let mut v = Vec::new();
@@ -413,15 +373,6 @@ fn stamp(s: &str) -> String {
     format!("dist/.ninja/{s}.stamp")
 }
 
-/// The basename of a path with its final extension stripped
-/// (`dist/components/ow-assets.squashfs` → `ow-assets`).
-fn basename_stem(out: &str) -> String {
-    let base = out.rsplit('/').next().unwrap_or(out);
-    match base.rsplit_once('.') {
-        Some((stem, _)) => stem.to_string(),
-        None => base.to_string(),
-    }
-}
 
 /// Emit one `stamp`-rule edge.
 fn se(edges: &mut String, out: &str, deps: &[String], cmd: &str, desc: &str) {
@@ -751,45 +702,6 @@ mod tests {
         assert!(cfg.components.iter().any(|c| c.name == "ollama"));
     }
 
-    /// The feature tagging derived from `[[component]].feature` reproduces the historical
-    /// basename-heuristic exactly for every real component output (and tags the LLM
-    /// engine + the launchers as core/None) — proving the authoritative build-step
-    /// declaration is equivalent to, and replaces, the old guess.
-    #[test]
-    fn derived_feature_tagging_matches_historical() {
-        let Some(root) = repo_root() else {
-            eprintln!("skipping: project tree not present");
-            return;
-        };
-        let cfg = parse(&std::fs::read_to_string(root.join("loader.toml")).unwrap()).unwrap();
-        let table = cfg.feature_classify_table();
-        // mimic loader_manifest::ClassifyTable::classify_feature (basename prefix match)
-        let feat = |rel: &str| -> Option<String> {
-            let p = rel.to_ascii_lowercase();
-            let base = p.rsplit('/').next().unwrap_or(&p).to_string();
-            table
-                .iter()
-                .find(|(_, prefixes)| prefixes.iter().any(|pre| base.starts_with(&pre.to_ascii_lowercase())))
-                .map(|(f, _)| f.clone())
-        };
-        let cases = [
-            ("components/linux-x64/ow-assets.squashfs", Some("openwebui")),
-            ("components/mac-arm64/ow-assets.dmg", Some("openwebui")),
-            ("components/linux-x64/runtime-linux-x64.squashfs", Some("openwebui")),
-            ("components/linux-x64/llamacpp-linux-amd64.squashfs", Some("llamacpp")),
-            ("components/linux-x64/hermes-linux-x64.squashfs", Some("hermes")),
-            ("components/linux-x64/hermes-webui.squashfs", Some("hermes")),
-            ("components/win-x64/hermes-win-x64.zip", Some("hermes")),
-            // core (no feature gate): the LLM engine, the daemon, launchers, markers
-            ("components/linux-x64/ollama-linux-amd64.squashfs", None),
-            ("components/linux-x64/usbd-linux-x64.squashfs", None),
-            ("components/linux-x64/manifest.json", None),
-            ("plan-ai.exe", None),
-        ];
-        for (path, want) in cases {
-            assert_eq!(feat(path).as_deref(), want, "feature tag for {path}");
-        }
-    }
 
     /// Structural soundness of the rendered graph (robust — no dependency on a
     /// freshly-regenerated, gitignored build.ninja): the engine renders the project's

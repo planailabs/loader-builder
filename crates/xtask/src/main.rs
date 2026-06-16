@@ -149,17 +149,16 @@ fn resolve_targets(cfg: &Config, root: &Path) -> Result<Vec<String>> {
     cfg.resolve_targets(env_val.as_deref(), lock.as_deref()).map_err(|e| anyhow::anyhow!(e))
 }
 
-/// Build the manifest classification table from loader.toml's `[manifest.classify]`
-/// + `[manifest.feature_classify]` + `[targets].known`.
+/// Build the manifest PLATFORM classification table from loader.toml's
+/// `[manifest.classify]` + `[targets].known`. Feature ownership is NOT classified
+/// here — it's authoritative from each component group's manifest.json (written by
+/// the bundler), read directly by loader_manifest::generate.
 fn classify_table(cfg: &Config) -> ClassifyTable {
     ClassifyTable {
         exact: cfg.manifest.classify.exact.clone(),
         group_targets: cfg.targets.known.clone(),
         substring: cfg.manifest.classify.substring.clone(),
         tools_targets: cfg.manifest.classify.tools.clone(),
-        // Derived from each [[component]].feature (declared at the build step), merged
-        // with any explicit [manifest.feature_classify] overrides — no basename guessing.
-        feature: cfg.feature_classify_table(),
     }
 }
 

@@ -9,6 +9,7 @@
 //! [`generate`]. The launcher updater never classifies at runtime — it diffs
 //! already-classified [`Entry`] data — so the table is a build-side concern only.
 
+use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -23,9 +24,10 @@ pub use update::{UpdateState, UpdateStatus};
 /// their own via `[manifest].update_url` in `loader.toml` → [`generate`]'s arg.
 pub const DEFAULT_UPDATE_URL: &str = "https://usb-update.plan.ai";
 
-/// Data-driven platform + feature classification — the project's `loader.toml`
-/// `[manifest.classify]` / `[manifest.feature_classify]` + `[targets].known`,
-/// reified so the generator carries no hardcoded plan.ai tables.
+/// Data-driven **platform** classification — the project's `loader.toml`
+/// `[manifest.classify]` + `[targets].known`, reified so the generator carries no
+/// hardcoded plan.ai tables. (Feature ownership is NOT classified here — it's read
+/// authoritatively from each component group's manifest.json; see [`generate`].)
 ///
 /// - `exact`: full drive-relative path → the single target it belongs to.
 /// - `group_targets`: the `components/<target>/…` group segments treated as
@@ -33,14 +35,12 @@ pub const DEFAULT_UPDATE_URL: &str = "https://usb-update.plan.ai";
 /// - `substring`: OS substring → the target arches it expands to (a bare OS can't
 ///   name its arch, so e.g. `linux` ⇒ both linux arches).
 /// - `tools_targets`: targets a `tools/` path serves (vestigial; static-musl tools).
-/// - `feature`: optional-feature name → the component basename prefixes that own it.
 #[derive(Debug, Clone, Default)]
 pub struct ClassifyTable {
     pub exact: Vec<(String, String)>,
     pub group_targets: Vec<String>,
     pub substring: Vec<(String, Vec<String>)>,
     pub tools_targets: Vec<String>,
-    pub feature: Vec<(String, Vec<String>)>,
 }
 
 impl ClassifyTable {
@@ -66,11 +66,6 @@ impl ClassifyTable {
                 (s("-win-"), vec![s("win-x64")]),
             ],
             tools_targets: vec![s("linux-x64"), s("linux-arm64")],
-            feature: vec![
-                (s("hermes"), vec![s("hermes")]),
-                (s("llamacpp"), vec![s("llamacpp")]),
-                (s("openwebui"), vec![s("runtime-"), s("ow-assets")]),
-            ],
         }
     }
 
@@ -109,19 +104,6 @@ impl ClassifyTable {
         v
     }
 
-    /// Which optional feature owns a drive-relative path (None = core). Matched on
-    /// the component basename so it works for grouped + flat layouts and every
-    /// packaging (.squashfs/.dmg/.zip/dir).
-    pub fn classify_feature(&self, rel: &str) -> Option<String> {
-        let p = rel.to_ascii_lowercase();
-        let base = p.rsplit('/').next().unwrap_or(p.as_str());
-        for (feature, prefixes) in &self.feature {
-            if prefixes.iter().any(|pre| base.starts_with(&pre.to_ascii_lowercase())) {
-                return Some(feature.clone());
-            }
-        }
-        None
-    }
 }
 
 /// The platform this binary runs on, in manifest terms: an OS+arch *target* key
@@ -298,13 +280,40 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+/// Read every `components/<target>/manifest.json` group manifest and collect its
+/// authoritative `features` map into drive-relative `path -> feature`. The bundler
+/// writes these (it placed the files and knows each one's feature), so the update
+/// manifest reads feature ownership straight instead of guessing from basenames.
+/// Files not listed are core (feature = None).
+fn load_feature_map(root: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(groups) = std::fs::read_dir(root.join("components")) else { return map };
+    for g in groups.flatten() {
+        if !g.path().is_dir() {
+            continue;
+        }
+        let group = g.file_name().to_string_lossy().replace('\\', "/");
+        let Ok(txt) = std::fs::read_to_string(g.path().join("manifest.json")) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else { continue };
+        let Some(feats) = v.get("features").and_then(|f| f.as_object()) else { continue };
+        for (file, feat) in feats {
+            if let Some(feat) = feat.as_str() {
+                map.insert(format!("components/{group}/{file}"), feat.to_string());
+            }
+        }
+    }
+    map
+}
+
 /// Walk `root` (following symlinks) and build a manifest of the managed set.
 /// `product` + `update_url` come from the project's `loader.toml [manifest]`;
-/// `table` (its `[manifest.classify]`/`[manifest.feature_classify]`) drives
-/// per-entry platform + feature tagging.
+/// `table` (its `[manifest.classify]`) drives per-entry **platform** tagging. Per-entry
+/// **feature** tagging is read authoritatively from the component group manifests
+/// (see [`load_feature_map`]) — never guessed from basenames.
 pub fn generate(root: &Path, product: &str, version: &str, commit: &str, update_url: &str, built_at: &str, table: &ClassifyTable) -> io::Result<Manifest> {
     let mut files = Vec::new();
-    walk(root, root, &mut files, table)?;
+    let features = load_feature_map(root);
+    walk(root, root, &mut files, table, &features)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Manifest {
         schema: 1,
@@ -317,7 +326,7 @@ pub fn generate(root: &Path, product: &str, version: &str, commit: &str, update_
     })
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>, table: &ClassifyTable) -> io::Result<()> {
+fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>, table: &ClassifyTable, features: &HashMap<String, String>) -> io::Result<()> {
     let mut ents: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     ents.sort_by_key(|e| e.file_name());
     for e in ents {
@@ -332,10 +341,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>, table: &ClassifyTable) ->
             continue;
         }
         let platforms = table.classify(&rel);
-        let feature = table.classify_feature(&rel);
+        // Feature is authoritative from the bundler's group manifests (see
+        // load_feature_map) — never guessed from the basename. Dirs and files not
+        // listed are core (None).
+        let feature = features.get(&rel).cloned();
         if md.is_dir() {
             out.push(Entry { path: rel, kind: "dir".into(), sha256: None, size: None, exec: false, platforms, target: None, feature });
-            walk(root, &path, out, table)?;
+            walk(root, &path, out, table, features)?;
         } else {
             // A `.zip` is a zip-component: a single archive the launcher unpacks into
             // a target folder (path minus the `.zip`). Used for Windows components.
@@ -391,10 +403,6 @@ mod tests {
     fn classify(rel: &str) -> Vec<String> {
         ClassifyTable::plan_ai_default().classify(rel)
     }
-    fn classify_feature(rel: &str) -> Option<String> {
-        ClassifyTable::plan_ai_default().classify_feature(rel)
-    }
-
     fn file(path: &str, sha: &str, plats: &[&str]) -> Entry {
         Entry {
             path: path.into(),
@@ -404,7 +412,7 @@ mod tests {
             exec: false,
             platforms: plats.iter().map(|s| s.to_string()).collect(),
             target: None,
-            feature: classify_feature(path),
+            feature: None,
         }
     }
 
@@ -417,8 +425,15 @@ mod tests {
             exec: false,
             platforms: plats.iter().map(|s| s.to_string()).collect(),
             target: Some(path.strip_suffix(".zip").unwrap().to_string()),
-            feature: classify_feature(path),
+            feature: None,
         }
+    }
+
+    /// An entry with an explicitly-declared feature, exactly as the bundler's group
+    /// manifest tags it — no basename guessing. The feature-gating tests use this
+    /// with the REAL drive paths (target in the dir, plain basename).
+    fn feat(path: &str, sha: &str, plats: &[&str], feature: &str) -> Entry {
+        Entry { feature: Some(feature.into()), ..file(path, sha, plats) }
     }
 
     fn sel(plats: &[&str]) -> Selection {
@@ -560,15 +575,32 @@ mod tests {
     }
 
     #[test]
-    fn classify_feature_by_basename() {
-        assert_eq!(classify_feature("components/linux-x64/hermes-linux-x64.squashfs").as_deref(), Some("hermes"));
-        assert_eq!(classify_feature("components/win-x64/hermes-win-x64.zip").as_deref(), Some("hermes"));
-        assert_eq!(classify_feature("components/linux-x64/runtime-linux-x64.squashfs").as_deref(), Some("openwebui"));
-        assert_eq!(classify_feature("components/mac-arm64/ow-assets.dmg").as_deref(), Some("openwebui"));
-        // core stays untagged
-        assert_eq!(classify_feature("components/linux-x64/ollama-linux-amd64.squashfs"), None);
-        assert_eq!(classify_feature("components/linux-x64/manifest.json"), None);
-        assert_eq!(classify_feature("plan-ai.exe"), None);
+    fn feature_from_group_manifest_not_basename() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("lm-feat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let grp = root.join("components/linux-x64");
+        fs::create_dir_all(&grp).unwrap();
+        // Renamed plain basenames (target in the DIR) — exactly what basename
+        // prefix-guessing silently missed, shipping hermes to everyone.
+        for f in ["hermes.squashfs", "hermes-webui.squashfs", "runtime-linux-x64.squashfs", "ollama-linux-amd64.squashfs"] {
+            fs::write(grp.join(f), b"x").unwrap();
+        }
+        fs::write(
+            grp.join("manifest.json"),
+            br#"{"features":{"hermes.squashfs":"hermes","hermes-webui.squashfs":"hermes","runtime-linux-x64.squashfs":"openwebui"}}"#,
+        )
+        .unwrap();
+
+        let m = generate(&root, "p", "1", "c", "http://u", "t", &ClassifyTable::plan_ai_default()).unwrap();
+        let feat = |p: &str| m.files.iter().find(|e| e.path == p).and_then(|e| e.feature.clone());
+        assert_eq!(feat("components/linux-x64/hermes.squashfs").as_deref(), Some("hermes"));
+        assert_eq!(feat("components/linux-x64/hermes-webui.squashfs").as_deref(), Some("hermes"));
+        assert_eq!(feat("components/linux-x64/runtime-linux-x64.squashfs").as_deref(), Some("openwebui"));
+        // core (not in the group features map) stays None
+        assert_eq!(feat("components/linux-x64/ollama-linux-amd64.squashfs"), None);
+        assert_eq!(feat("components/linux-x64/manifest.json"), None);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -584,8 +616,8 @@ mod tests {
     fn default_off_feature_not_downloaded_by_default() {
         let remote = manifest(vec![
             file("plan-ai.linux-x64.exe", "a", &["linux-x64"]),
-            file("components/linux-x64/runtime-linux-x64.squashfs", "b", &["linux-x64"]),
-            file("components/linux-x64/hermes-linux-x64.squashfs", "c", &["linux-x64"]),
+            feat("components/linux-x64/runtime-linux-x64.squashfs", "b", &["linux-x64"], "openwebui"),
+            feat("components/linux-x64/hermes.squashfs", "c", &["linux-x64"], "hermes"),
         ]);
         // bootstrap with the default feature set: hermes (default-off) is skipped
         let plan = diff(None, &remote, &sel(&["linux-x64"]));
@@ -602,16 +634,16 @@ mod tests {
     fn disabling_feature_prunes_its_components() {
         let local = manifest(vec![
             file("plan-ai.linux-x64.exe", "a", &["linux-x64"]),
-            file("components/linux-x64/runtime-linux-x64.squashfs", "b", &["linux-x64"]),
-            zip("components/win-x64/runtime-win-x64.zip", "c", &["win-x64"]),
-            file("components/linux-x64/hermes-linux-x64.squashfs", "d", &["linux-x64"]),
+            feat("components/linux-x64/runtime-linux-x64.squashfs", "b", &["linux-x64"], "openwebui"),
+            Entry { feature: Some("openwebui".into()), ..zip("components/win-x64/runtime-win-x64.zip", "c", &["win-x64"]) },
+            feat("components/linux-x64/hermes.squashfs", "d", &["linux-x64"], "hermes"),
         ]);
         let remote = local.clone();
         // every feature off: openwebui + hermes artifacts pruned, the zip via wipe
         let plan = diff(Some(&local), &remote, &sel_feat(&["linux-x64", "win-x64"], &[]));
         assert!(plan.to_download.is_empty());
         assert!(plan.to_delete.contains(&"components/linux-x64/runtime-linux-x64.squashfs".to_string()));
-        assert!(plan.to_delete.contains(&"components/linux-x64/hermes-linux-x64.squashfs".to_string()));
+        assert!(plan.to_delete.contains(&"components/linux-x64/hermes.squashfs".to_string()));
         assert_eq!(plan.to_wipe_dirs, vec!["components/win-x64/runtime-win-x64".to_string()]);
         assert!(!plan.to_delete.contains(&"plan-ai.linux-x64.exe".to_string())); // core stays
     }
@@ -622,8 +654,8 @@ mod tests {
         // but the diff with the feature re-enabled re-downloads only if changed —
         // the on-disk heal path (launcher update::local_for_plan) handles the
         // "file gone but sha unchanged" case; here we prove the wanted logic.
-        let local = manifest(vec![file("components/linux-x64/hermes-linux-x64.squashfs", "d", &["linux-x64"])]);
-        let remote = manifest(vec![file("components/linux-x64/hermes-linux-x64.squashfs", "e", &["linux-x64"])]);
+        let local = manifest(vec![feat("components/linux-x64/hermes.squashfs", "d", &["linux-x64"], "hermes")]);
+        let remote = manifest(vec![feat("components/linux-x64/hermes.squashfs", "e", &["linux-x64"], "hermes")]);
         let plan = diff(Some(&local), &remote, &sel_feat(&["linux-x64"], &["hermes"]));
         assert_eq!(plan.to_download.len(), 1); // sha changed → re-download
     }
