@@ -238,6 +238,65 @@ pub fn maybe_run_in_fhs(exe: &Path, comp: Option<&Path>, spinner: &SpinnerHandle
         return None;
     }
     let comp = comp?;
+    // Re-exec OURSELF as the FHS child: it re-enters the lifecycle with PLANAI_FHS_REEXEC=1
+    // and walks Prepare → Stack → Teardown → Done while the host waits.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let reexec = [(std::ffi::OsString::from("PLANAI_FHS_REEXEC"), std::ffi::OsString::from("1"))];
+    fhs_run(comp, spinner, exe, &args, &reexec)
+}
+
+/// Run a bundled foreign binary with the loader runtime, entering the NixOS FHS sandbox
+/// when one is required so a generic (non-Nix) ELF tool finds its dynamic loader + libs.
+/// Off NixOS — or in dev, or already inside the sandbox — it execs `bin` directly. `comp`
+/// is the component pool (where the FHS helper store lives — pass what `components_dir`
+/// resolved); `envs` are extra environment entries for the child. Never returns. This is
+/// the loader-owned home for product CLI passthroughs (`<launcher> ollama …` etc.) so the
+/// FHS entry is shared with the lifecycle's own re-exec rather than reinvented per product.
+pub fn exec_bundled_tool(
+    comp: Option<&Path>,
+    bin: &Path,
+    args: &[std::ffi::OsString],
+    envs: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> ! {
+    #[cfg(target_os = "linux")]
+    {
+        if !in_fhs() && std::env::var_os("PLANAI_DEV").is_none() && is_nixos() {
+            if let Some(comp) = comp {
+                let spinner: SpinnerHandle = std::sync::Arc::new(std::sync::Mutex::new(None));
+                if let Some(code) = fhs_run(comp, &spinner, bin, args, envs) {
+                    std::process::exit(code);
+                }
+                log("NixOS FHS: sandbox unavailable — running the tool bare");
+            }
+        }
+    }
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    match cmd.status() {
+        Ok(st) => std::process::exit(st.code().unwrap_or(1)),
+        Err(e) => {
+            log(&format!("failed to run {}: {e}", bin.display()));
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Enter the NixOS FHS sandbox and run `program args` with `envs` applied, returning the
+/// child's exit code — or None when the helper store/wrapper isn't available so the caller
+/// runs the program bare. Shared by the lifecycle's self re-exec ([`maybe_run_in_fhs`]) and
+/// the bundled-tool passthrough ([`exec_bundled_tool`]): squashfuse-mount (or extract) the
+/// FHS-closure store, then provide it as /nix/store in an outer bubblewrap namespace.
+#[cfg(target_os = "linux")]
+fn fhs_run(
+    comp: &Path,
+    spinner: &SpinnerHandle,
+    program: &Path,
+    args: &[std::ffi::OsString],
+    envs: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> Option<i32> {
     let wrapper = fs::read_to_string(comp.join("nixos-fhs.path")).ok()?.trim().to_string();
     if wrapper.is_empty() {
         return None;
@@ -284,7 +343,6 @@ pub fn maybe_run_in_fhs(exe: &Path, comp: Option<&Path>, spinner: &SpinnerHandle
     kill_spinner(spinner);
     let mode = fhs_store_mode(&bwrap);
     log(&format!("NixOS FHS: entering sandbox (store provided via {mode})"));
-    let self_exe = exe.to_path_buf();
     let mut cmd = Command::new(&bwrap);
     cmd.args(["--dev-bind", "/", "/"]);
     if mode == "overlay" {
@@ -298,8 +356,10 @@ pub fn maybe_run_in_fhs(exe: &Path, comp: Option<&Path>, spinner: &SpinnerHandle
             cmd.arg("--ro-bind").arg(store_root.join(&name)).arg(Path::new("/nix/store").join(&name));
         }
     }
-    cmd.arg("--").arg(&wrapper).arg(&self_exe).args(std::env::args_os().skip(1))
-        .env("PLANAI_FHS_REEXEC", "1");
+    cmd.arg("--").arg(&wrapper).arg(program).args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
     let code = match cmd.status() {
         Ok(s) => Some(s.code().unwrap_or(0)),
         Err(e) => {

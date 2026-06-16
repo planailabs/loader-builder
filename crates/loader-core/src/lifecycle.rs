@@ -423,7 +423,14 @@ impl Ctx {
         project.teardown_session();
         teardown(&self.mounts);
         kill_spinner(&self.spinner);
-        if !self.in_fhs && self.apply_requested.load(Ordering::SeqCst) {
+        // The FHS child does no drive-level work (Apply/Flush/Relaunch are the host's,
+        // outside the sandbox): it goes straight to Done, which maps an apply request
+        // onto the sentinel exit. Per the module contract it walks Teardown → Done — it
+        // must not traverse Flush at all (else the log shows a flush in the child too).
+        if self.in_fhs {
+            return Phase::Done;
+        }
+        if self.apply_requested.load(Ordering::SeqCst) {
             Phase::Apply
         } else {
             Phase::Flush
@@ -443,12 +450,10 @@ impl Ctx {
         Phase::Flush
     }
 
-    /// Flush + "safe to unplug" after unmount. The FHS child skips this — its host
-    /// parent does it after we exit (avoids a double notification).
+    /// Flush + "safe to unplug" after unmount. Host-only: the FHS child returns to Done
+    /// straight from Teardown and never reaches here, so the drive is flushed (and any
+    /// "safe to unplug" notification fired) exactly once, by the host that owns it.
     fn flush(&mut self, project: &mut dyn Project) -> Phase {
-        if self.in_fhs {
-            return Phase::Done;
-        }
         crate::flush_drive(project.brand());
         if self.applied {
             Phase::Relaunch
@@ -505,14 +510,23 @@ impl Ctx {
 mod tests {
     use super::*;
 
-    /// teardown → apply/flush: only the HOST applies, and only on an explicit request.
+    /// teardown → next phase: the FHS child does no drive-level work and goes straight
+    /// to Done (never traversing Flush); only the HOST applies, and only on request.
     #[test]
     fn host_applies_only_on_request_and_child_never_does() {
-        let case = |in_fhs: bool, requested: bool| if !in_fhs && requested { Phase::Apply } else { Phase::Flush };
+        let case = |in_fhs: bool, requested: bool| {
+            if in_fhs {
+                Phase::Done
+            } else if requested {
+                Phase::Apply
+            } else {
+                Phase::Flush
+            }
+        };
         assert_eq!(case(false, true), Phase::Apply);
         assert_eq!(case(false, false), Phase::Flush);
-        assert_eq!(case(true, true), Phase::Flush, "the FHS child must never touch the drive");
-        assert_eq!(case(true, false), Phase::Flush);
+        assert_eq!(case(true, true), Phase::Done, "the FHS child does no drive work — straight to Done");
+        assert_eq!(case(true, false), Phase::Done);
     }
 
     /// The sentinel must be distinguishable from a plain exit and stable.
