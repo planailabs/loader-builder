@@ -935,10 +935,14 @@ fn spawn_splash_window(opts: SplashOpts) -> Option<std::process::Child> {
 
 /// Show the splash — the one entry point every progress site uses.
 pub fn show_splash(opts: SplashOpts) -> Option<Splash> {
-    #[cfg(target_os = "linux")]
-    if is_nixos() {
-        return Some(fallback_splash(opts));
-    }
+    // Prefer the native spinner window wherever it can actually render — proven
+    // once by a selftest (a real window + framebuffer). The system progress
+    // dialog is a genuine LAST resort, not a NixOS default: NixOS used to
+    // short-circuit straight to it, so the indeterminate splashes (starting /
+    // quitting) showed a system *progress bar* even inside the FHS sandbox where
+    // the spinner renders fine (is_nixos() stays true there). Let the selftest
+    // decide everywhere; on bare NixOS (no FHS / no dynamic linker) it fails fast
+    // and we still fall back.
     if splash_renders_here() {
         if let Some(child) = spawn_splash_window(opts) {
             log("splash spinner shown");
