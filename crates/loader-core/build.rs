@@ -30,5 +30,20 @@ fn main() {
         fs::write(&dst, bytes).unwrap();
         println!("cargo:rerun-if-env-changed=PLANAI_BWRAP_BIN");
     }
+    // Bake the product id from loader.toml [manifest].product (flake passes PLANAI_PRODUCT).
+    // The launcher asserts a component pool's manifest `product` matches this before adopting
+    // it, so a bundle dropped beside ANOTHER product on the same drive never runs its
+    // components. Empty when unset (bare cargo / dev) → the assertion is skipped so tests build.
+    println!("cargo:rerun-if-env-changed=PLANAI_PRODUCT");
+    let product = env::var("PLANAI_PRODUCT").unwrap_or_default();
+    fs::write(
+        Path::new(&out).join("product.rs"),
+        format!(
+            "/// This launcher's product id — baked from loader.toml `[manifest].product` via\n\
+             /// PLANAI_PRODUCT (see build.rs). Empty in non-flake/dev builds (assertion skipped).\n\
+             pub const EXPECTED_PRODUCT: &str = {product:?};\n"
+        ),
+    )
+    .expect("write product.rs");
     println!("cargo:rerun-if-changed=build.rs");
 }

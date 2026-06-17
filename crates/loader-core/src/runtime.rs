@@ -86,14 +86,46 @@ pub const POOL_TARGET: &str = if cfg!(target_os = "windows") {
     "linux-x64"
 };
 
-/// Resolve a `components/` root to the actual pool dir this target reads.
+// This launcher's product id (EXPECTED_PRODUCT), baked from loader.toml `[manifest].product`.
+include!(concat!(env!("OUT_DIR"), "/product.rs"));
+
+/// Does a component-pool `manifest.json` belong to THIS product? Reads its `product`
+/// field and compares to the baked [`EXPECTED_PRODUCT`]. A drive can host more than one
+/// product (e.g. this bundle in a `<product>/` subfolder beside a different product at the
+/// drive root); without this check, pool discovery would walk up and silently adopt the
+/// neighbour's components, then fail to launch in confusing ways. Skipped (always true)
+/// when EXPECTED_PRODUCT is empty — bare-cargo/dev builds don't bake it. A manifest missing
+/// `product` is treated as a mismatch so a foreign/legacy pool can't be adopted by accident.
+fn manifest_is_ours(manifest: &Path) -> bool {
+    if EXPECTED_PRODUCT.is_empty() {
+        return true;
+    }
+    let Ok(txt) = fs::read_to_string(manifest) else { return false };
+    let found = serde_json::from_str::<serde_json::Value>(&txt)
+        .ok()
+        .and_then(|v| v.get("product").and_then(|p| p.as_str()).map(str::to_string));
+    match found {
+        Some(p) if p == EXPECTED_PRODUCT => true,
+        other => {
+            log(&format!(
+                "ignoring component pool {} — product {:?} != {EXPECTED_PRODUCT:?}",
+                manifest.display(),
+                other.as_deref().unwrap_or("<unset>")
+            ));
+            false
+        }
+    }
+}
+
+/// Resolve a `components/` root to the actual pool dir this target reads — but only if the
+/// pool's manifest declares THIS product (see [`manifest_is_ours`]).
 pub fn resolve_pool(base: &Path) -> Option<PathBuf> {
     let group = base.join(POOL_TARGET);
     if group.join("manifest.json").exists() {
-        return Some(group);
+        return manifest_is_ours(&group.join("manifest.json")).then_some(group);
     }
     if base.join("manifest.json").exists() {
-        return Some(base.to_path_buf());
+        return manifest_is_ours(&base.join("manifest.json")).then(|| base.to_path_buf());
     }
     None
 }
