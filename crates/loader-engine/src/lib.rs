@@ -94,7 +94,16 @@ pub struct ManifestId {
     #[serde(default)]
     pub image_prep: Option<toml::Value>,
     #[serde(default)]
-    pub upload: Option<toml::Value>,
+    pub upload: UploadSpec,
+}
+
+/// `[manifest.upload]` — where `xtask upload` looks for the built tarball when no
+/// path is passed on the command line. Keeps the artifact name out of the tool.
+#[derive(Debug, Default, Deserialize)]
+pub struct UploadSpec {
+    /// Default tarball path for `xtask upload` (relative to the repo root).
+    #[serde(default)]
+    pub default_tarball: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

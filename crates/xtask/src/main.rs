@@ -42,8 +42,9 @@ enum Cmd {
 
 #[derive(clap::Args)]
 struct UploadArgs {
-    #[arg(default_value = "dist/plan-ai-update.tar.gz")]
-    tarball: PathBuf,
+    /// Tarball to upload. Defaults to loader.toml `[manifest.upload].default_tarball`,
+    /// else `dist/<product>-update.tar.gz`.
+    tarball: Option<PathBuf>,
     #[arg(long, env = "WEB_AGENCY_TOKEN")]
     token: String,
     #[arg(long, env = "WEB_AGENCY_URL")]
@@ -428,10 +429,27 @@ struct StatusResp {
 fn upload(a: UploadArgs) -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3600)).build().context("failed to build HTTP client")?;
-    deploy(&client, &a)
+    let tarball = resolve_tarball(&a)?;
+    deploy(&client, &a, &tarball)
 }
 
-fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs) -> Result<()> {
+/// The tarball to upload: explicit CLI arg → loader.toml `[manifest.upload].default_tarball`
+/// → `dist/<product>-update.tar.gz`. The last two are relative to the repo root.
+fn resolve_tarball(a: &UploadArgs) -> Result<PathBuf> {
+    if let Some(t) = &a.tarball {
+        return Ok(t.clone());
+    }
+    let (cfg, root) = load_cfg()?;
+    let rel = cfg
+        .manifest
+        .upload
+        .default_tarball
+        .clone()
+        .unwrap_or_else(|| format!("dist/{}-update.tar.gz", cfg.manifest.product));
+    Ok(root.join(rel))
+}
+
+fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs, tarball: &Path) -> Result<()> {
     let base = a.url.trim_end_matches('/');
     let who = whoami(client, base, &a.token)?;
     let webspace = match &a.webspace_id {
@@ -454,15 +472,15 @@ fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs) -> Result<()> {
             .inspect(|id| eprintln!("using token's scoped webspace: {} ({id})", who.webspace_name.as_deref().unwrap_or("unknown")))
             .ok_or_else(|| anyhow::anyhow!("token not scoped to a webspace — pass --webspace-id"))?,
     };
-    if !a.tarball.is_file() {
-        bail!("{} not found — run `make update-tarball` first", a.tarball.display());
+    if !tarball.is_file() {
+        bail!("{} not found — run `make update-tarball` first", tarball.display());
     }
     let mut url = format!("{base}/api/v1/deploy/{webspace}");
     if let Some(b) = &a.branch {
         url.push_str(&format!("?branch={}", percent(b)));
     }
-    eprintln!("uploading {} to webspace {webspace}…", a.tarball.display());
-    let body = reqwest::blocking::Body::from(std::fs::File::open(&a.tarball)?);
+    eprintln!("uploading {} to webspace {webspace}…", tarball.display());
+    let body = reqwest::blocking::Body::from(std::fs::File::open(tarball)?);
     let resp = client.post(&url).bearer_auth(&a.token).body(body).send().context("upload failed")?;
     if !resp.status().is_success() {
         let code = resp.status();
