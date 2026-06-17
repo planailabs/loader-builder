@@ -214,43 +214,35 @@ fn build(mut targets: Vec<String>) -> Result<()> {
 // ─────────────────────────── components manifest ───────────────────────────
 
 fn components_manifest(a: ComponentsManifestArgs) -> Result<()> {
-    let (cfg, root) = load_cfg()?;
+    let (cfg, _root) = load_cfg()?;
     let dir = &a.dir;
     if !dir.is_dir() {
         bail!("{} is not a directory — pack the components first", dir.display());
     }
-    let present = |base: &str| -> bool {
-        ["squashfs", "dmg", "tar.gz", "zip"].iter().any(|e| dir.join(format!("{base}.{e}")).is_file()) || dir.join(base).is_dir()
-    };
-    let runtimes: Vec<String> = cfg.targets.known.iter().filter(|t| present(&format!("runtime-{t}"))).cloned().collect();
-    let ollama_keys: Vec<String> = cfg.flavours.get("ollama").map(|f| f.keys.clone()).unwrap_or_default();
-    let llamacpp_keys: Vec<String> = cfg.flavours.get("llamacpp").map(|f| f.keys.clone()).unwrap_or_default();
-    let ollama: Vec<String> = ollama_keys.into_iter().filter(|k| present(&format!("ollama-{k}"))).collect();
-    let llamacpp: Vec<String> = llamacpp_keys.into_iter().filter(|k| present(&format!("llamacpp-{k}"))).collect();
-
+    // Generic inventory of the packed component archives present in the pool. The engine is
+    // project-agnostic: it does NOT know about ollama / runtimes / a usb.lock (those are a
+    // consuming product's concern — the per-OS selection lives in each bundle's
+    // components/<os>/manifest.json, which the bundler writes).
+    let mut components: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name == "manifest.json" {
+                continue;
+            }
+            components.push(name);
+        }
+    }
+    components.sort();
     let manifest = serde_json::json!({
-        "ollama_tag": ollama_tag(&root)?,
-        "ow_assets": "ow-assets",
-        "runtimes": runtimes,
-        "ollama": ollama,
-        "llamacpp": llamacpp,
-        "note": "loader picks runtime-<this bundles OS> + ollama by CPU arch (rocm if /dev/kfd); mounts .squashfs (else extracts), extracts .tar.gz",
+        "product": cfg.manifest.product,
+        "components": components,
+        "note": "inventory of packed component archives; per-OS selection lives in each bundle's components/<os>/manifest.json",
     });
     let out = dir.join("manifest.json");
     std::fs::write(&out, serde_json::to_string_pretty(&manifest)?).with_context(|| format!("writing {}", out.display()))?;
-    eprintln!(
-        "==> components manifest -> {} ({} runtimes, {} ollama)",
-        out.display(),
-        manifest["runtimes"].as_array().map(|a| a.len()).unwrap_or(0),
-        manifest["ollama"].as_array().map(|a| a.len()).unwrap_or(0)
-    );
+    eprintln!("==> components manifest -> {} ({} entries)", out.display(), components.len());
     Ok(())
-}
-
-/// The ollama release tag from usb.lock (`.ollama.version`).
-fn ollama_tag(root: &Path) -> Result<String> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("usb.lock")).context("reading usb.lock")?).context("parsing usb.lock")?;
-    v.get("ollama").and_then(|o| o.get("version")).and_then(|s| s.as_str()).map(str::to_string).context("usb.lock: missing .ollama.version")
 }
 
 // ─────────────────────────── manifests + image-prep ───────────────────────────

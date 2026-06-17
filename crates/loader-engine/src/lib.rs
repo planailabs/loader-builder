@@ -411,8 +411,7 @@ pub fn render(cfg: &Config, targets: &[String], loader_dir: &str, f: &SrcFns) ->
         }
         out
     };
-    let step = |name: &str| -> &Step { cfg.steps.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("loader.toml missing [[step]] {name}")) };
-    // a leaf step (download/wheel/app/spa/models): deps = dep-stamps + srcs + tree
+    // a leaf step: deps = dep-stamps + srcs + tree
     let emit_step = |edges: &mut String, s: &Step, target: Option<&str>| {
         let name = match target {
             Some(t) => format!("{}-{t}", s.name),
@@ -432,19 +431,24 @@ pub fn render(cfg: &Config, targets: &[String], loader_dir: &str, f: &SrcFns) ->
         }
     };
 
-    // 1. leaf steps in the canonical order
-    emit_step(&mut edges, step("download"), None);
-    emit_step(&mut edges, step("wheel"), None);
-    emit_step(&mut edges, step("app"), None);
-    emit_step(&mut edges, step("spa"), None);
-    // 2. runtimes per target (the make-runtime leaf)
-    let mut runtime_stamps = Vec::new();
-    for t in targets {
-        emit_step(&mut edges, step("runtime"), Some(t));
-        runtime_stamps.push(stamp(&format!("runtime-{t}")));
+    // 1. leaf steps — generic over [[step]] (a per="target" step is expanded over every
+    // target). Order in the file is irrelevant; ninja resolves by the explicit dep graph.
+    let mut step_stamps: Vec<(String, Vec<String>)> = Vec::new(); // (step name, its stamps)
+    for s in &cfg.steps {
+        if s.per.as_deref() == Some("target") {
+            let mut ss = Vec::new();
+            for t in targets {
+                emit_step(&mut edges, s, Some(t));
+                ss.push(stamp(&format!("{}-{t}", s.name)));
+            }
+            step_stamps.push((s.name.clone(), ss));
+        } else {
+            emit_step(&mut edges, s, None);
+            step_stamps.push((s.name.clone(), vec![stamp(&s.name)]));
+        }
     }
 
-    // 3. components — group 1 then group 2, in file order within each group.
+    // 2. components — group 1 then group 2, in file order within each group.
     let mut comp_stamps: Vec<String> = Vec::new();
     for group in [1u8, 2u8] {
         for c in cfg.components.iter().filter(|c| c.group == group) {
@@ -452,10 +456,10 @@ pub fn render(cfg: &Config, targets: &[String], loader_dir: &str, f: &SrcFns) ->
         }
     }
 
-    // 4. components manifest edge
+    // 3. components manifest edge
     se(&mut edges, "components", &comp_stamps, "nix run .#xtask -- components-manifest", "components manifest");
 
-    // 5. bundle per target: stamps + tree(src_tree) + srcs(src)
+    // 4. bundle per target: stamps + tree(src_tree) + srcs(src)
     let b = &cfg.bundle;
     let mut bundle_stamps = Vec::new();
     for t in targets {
@@ -467,10 +471,7 @@ pub fn render(cfg: &Config, targets: &[String], loader_dir: &str, f: &SrcFns) ->
         bundle_stamps.push(stamp(&format!("bundle-{t}")));
     }
 
-    // 6. models step
-    emit_step(&mut edges, step("models"), None);
-
-    // 7. artifacts (gen edges): bundles + step-stamps + srcs(src) + tree(src_tree)
+    // 5. artifacts (gen edges): bundles + step-stamps + srcs(src) + tree(src_tree)
     for a in &cfg.artifacts {
         let mut deps: Vec<String> = Vec::new();
         if a.deps_bundles {
@@ -482,30 +483,35 @@ pub fn render(cfg: &Config, targets: &[String], loader_dir: &str, f: &SrcFns) ->
         edges.push_str(&format!("build {}: gen {}\n  cmd = {}\n  desc = {}\n\n", a.out, deps.join(" "), cmd_resolve(&a.cmd, loader_dir), a.desc));
     }
 
-    // 8. phony aliases (fixed framework set), matching the historical graph.
-    for s in ["download", "wheel", "app", "spa", "components", "models"] {
-        edges.push_str(&format!("build {s}: phony {}\n", stamp(s)));
+    // 6. phony aliases — derived from the manifest, not a fixed set. Each step (+ its
+    // per-target variants), the components manifest, each bundle + `bundles`, each artifact,
+    // and `all` (the default artifact, else the first).
+    for (name, ss) in &step_stamps {
+        if ss.len() == 1 && ss[0] == stamp(name) {
+            edges.push_str(&format!("build {name}: phony {}\n", ss[0]));
+        } else {
+            for (t, st) in targets.iter().zip(ss.iter()) {
+                edges.push_str(&format!("build {name}-{t}: phony {st}\n"));
+            }
+            // both the `{name}` and the pluralized `{name}s` aggregate (back-compat: a
+            // per-target step's "build them all" alias was historically pluralized, e.g.
+            // `runtimes`); harmless for names that don't read as plurals.
+            edges.push_str(&format!("build {name}: phony {}\n", ss.join(" ")));
+            edges.push_str(&format!("build {name}s: phony {}\n", ss.join(" ")));
+        }
     }
-    edges.push_str(&format!("build comp-ow-assets: phony {}\n", stamp("comp-ow-assets")));
-    edges.push_str(&format!("build comp-ow-assets-sqfs: phony {}\n", stamp("comp-ow-assets-sqfs")));
-    edges.push_str(&format!("build comp-ow-assets-dmg: phony {}\n", stamp("comp-ow-assets-dmg")));
+    edges.push_str(&format!("build components: phony {}\n", stamp("components")));
     for t in targets {
-        edges.push_str(&format!("build comp-runtime-{t}: phony {}\n", stamp(&format!("comp-runtime-{t}"))));
-        edges.push_str(&format!("build comp-usbd-{t}: phony {}\n", stamp(&format!("comp-usbd-{t}"))));
-    }
-    for k in &ollama_keys {
-        edges.push_str(&format!("build comp-ollama-{k}: phony {}\n", stamp(&format!("comp-ollama-{k}"))));
-    }
-    for t in targets {
-        edges.push_str(&format!("build runtime-{t}: phony {}\n", stamp(&format!("runtime-{t}"))));
         edges.push_str(&format!("build bundle-{t}: phony {}\n", stamp(&format!("bundle-{t}"))));
     }
-    edges.push_str(&format!("build runtimes: phony {}\n", runtime_stamps.join(" ")));
     edges.push_str(&format!("build bundles: phony {}\n", bundle_stamps.join(" ")));
     for a in &cfg.artifacts {
         edges.push_str(&format!("build {}: phony {}\n", a.name, a.out));
     }
-    edges.push_str("build all: phony dist/plan-ai-usb.img\n");
+    let all_artifact = cfg.artifacts.iter().find(|a| a.default).or_else(|| cfg.artifacts.first());
+    if let Some(a) = all_artifact {
+        edges.push_str(&format!("build all: phony {}\n", a.out));
+    }
     if let Some(a) = cfg.artifacts.iter().find(|a| a.default) {
         edges.push_str(&format!("default {}\n", a.name));
     }
