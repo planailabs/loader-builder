@@ -21,8 +21,9 @@ plan.ai-specific belongs here; all product specifics live in the consumer's
 build tool (`xtask`) + the render engine (`loader-engine`) read it and emit a ninja
 graph, the update manifest, and the `Makefile`. The nix library (`nix/loader`) packs
 components and builds the FHS + the devshell. The runtime crate (`loader-core`) carries
-the mount/FHS/splash/update substrate the consumer's launcher drives. **The framework
-contains logic; the consumer's `loader.toml` contains data.**
+the mount/FHS/update substrate the consumer's launcher drives, with the launch-time
+progress UI split into `loader-splash` (re-exported through `loader-core`). **The
+framework contains logic; the consumer's `loader.toml` contains data.**
 
 ```
 consumer repo                          loader-builder (this submodule)
@@ -32,8 +33,9 @@ loader.toml  ───────────reads────────▶ c
 flake.nix    ──imports──▶ nix/loader  { mkSqfs, mkDmg, mkClosureSqfs, mkExtractDir,
                                         mkNixosFhs(fhs.nix), readStores(stores.nix),
                                         mkDevShell, mkDevImage (devshell.nix) }
-launcher/    ──deps─────▶ crates/loader-core  { net, FHS-entry, mount, pool, splash,
+launcher/    ──deps─────▶ crates/loader-core  { net, FHS-entry, mount, pool,
                                                 cache+lock — re-exported, lifecycle-driven }
+                                       ──deps──▶ crates/loader-splash { splash UI — re-exported }
 scripts (ninja leaves) ─▶ scripts/  { store-import, nix-component, import-build-component,
                                        pack-component, lib, bundle, make-usb-image }
 ```
@@ -60,9 +62,18 @@ crates/
   loader-core/       The runtime substrate the consumer's launcher links + re-exports:
                      net (shared HTTP client), the FHS entry (is_nixos/maybe_run_in_fhs/
                      fhs_store_mode), component mount (provide/teardown/ensure_tool/…/
-                     Mount), pool discovery (components_dir/resolve_pool/…), splash
-                     (Splash/show_splash/…), cache_root + acquire_instance_lock. build.rs
-                     embeds the static squashfuse_ll/unsquashfs/bwrap/spinner blobs.
+                     Mount), pool discovery (components_dir/resolve_pool/…), cache_root +
+                     acquire_instance_lock. build.rs embeds the static squashfuse_ll/
+                     unsquashfs/bwrap blobs. Re-exports loader-splash's surface and keeps
+                     a thin show_splash() wrapper that injects the cache tools dir + the
+                     localized empty-text default (i18n lives here).
+  loader-splash/     The launch-time progress UI: the one splash abstraction every
+                     progress site drives (Splash/SplashOpts/show_splash/kill_spinner/
+                     TermBar/notify) and its fallback chain — native spinner window
+                     (selftest-gated) → desktop progress dialog → terminal bar → desktop
+                     notification. build.rs embeds the cross-built plan-ai-spinner blob
+                     (PLANAI_SPINNER_BIN). No loader-core dep (cache dir + i18n are
+                     passed in), so the UI is a self-contained library.
 nix/loader/
   packers.nix        mkSqfs / mkClosureSqfs / mkExtractDir / mkDmg (the last curried with
                      the consumer's libdmg-hfsplus). Flags match scripts/lib.sh so the
@@ -149,10 +160,11 @@ The engine deserializes it into `loader_engine::Config`. Sections:
   `nix/builds.nix` is evaluated `--impure` (it reads `dist/.stores`, uses
   `builtins.storePath`); a flake input would force purity + a separate lock. `import
   ../third_party/loader/nix/loader { … }` + `self.submodules = true` is the pattern.
-- **The blobs feed `loader-core`'s build.rs.** The flake sets `PLANAI_SQUASHFUSE_LL` /
-  `PLANAI_UNSQUASHFS` / `PLANAI_BWRAP_BIN` / `PLANAI_SPINNER_BIN`; cargo passes env to ALL
-  build scripts, so `loader-core`'s build.rs (not the launcher's) embeds them. The
-  consumer's launcher build.rs only wires its own assets (e.g. the SPA).
+- **The blobs feed the substrate crates' build.rs.** The flake sets `PLANAI_SQUASHFUSE_LL`
+  / `PLANAI_UNSQUASHFS` / `PLANAI_BWRAP_BIN` (→ `loader-core`'s build.rs) and
+  `PLANAI_SPINNER_BIN` (→ `loader-splash`'s build.rs); cargo passes env to ALL build
+  scripts, so the substrate crates (not the launcher) embed them. The consumer's launcher
+  build.rs only wires its own assets (e.g. the SPA).
 - **`ClassifyTable` is build-side only.** Don't reach for `classify_feature` at runtime in
   a launcher — the updater diffs already-classified `Entry`s.
 
@@ -162,7 +174,7 @@ The engine deserializes it into `loader_engine::Config`. Sections:
 
 ```
 cargo test -p loader-manifest -p loader-engine   # schema/diff + graph soundness
-cargo build -p loader-core -p xtask              # substrate + tool (loader-core needs the blob env on linux)
+cargo build -p loader-core -p loader-splash -p xtask  # substrate + UI + tool (loader-core needs the blob env on linux)
 nix build .#xtask .#nixosFhs .#launcher-<t>      # the cut-over build path
 nix run .#xtask -- gen-ninja                     # the real graph (PLANAI_PLATFORMS=… to subset)
 nix run .#xtask -- gen-makefile                  # regenerate the committed Makefile

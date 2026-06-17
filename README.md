@@ -11,6 +11,8 @@ lifecycle, mount, update, and build pipeline.
 - `crates/xtask` — the build tool (all subcommands generic; `nix run .#xtask`).
 - `crates/loader-core` — runtime: lifecycle state machine + FHS entry + mount +
   update/apply, behind a `Project` trait. (WIP)
+- `crates/loader-splash` — the launch-time progress UI (splash window / dialog /
+  terminal bar / notification) + the embedded native spinner; re-exported by `loader-core`.
 - `nix/loader` — packers (mkSqfs/mkDmg/…), the FHS builder, store-import glue.
 - `scripts` — the generic packing scripts (store-import, nix-component,
   import-build-component, pack-component, bundle, make-usb-image, lib).

@@ -1,8 +1,8 @@
-// Embed the static squashfuse_ll + unsquashfs (linux mount), the static bubblewrap
-// (NixOS FHS namespace), and the splash spinner (all OSes) into loader-core, fed by
-// the consumer's build via env (the flake passes the cross-built store paths). Empty
-// when unset (dev / bare cargo / non-applicable target); the files always exist so
-// include_bytes! compiles everywhere.
+// Embed the static squashfuse_ll + unsquashfs (linux mount) and the static bubblewrap
+// (NixOS FHS namespace) into loader-core, fed by the consumer's build via env (the flake
+// passes the cross-built store paths). Empty when unset (dev / bare cargo / non-applicable
+// target); the files always exist so include_bytes! compiles everywhere. (The splash
+// spinner moved to loader-splash, which embeds it the same way.)
 use std::{env, fs, path::Path};
 
 fn main() {
@@ -20,15 +20,6 @@ fn main() {
         };
         fs::write(&dst, bytes).unwrap();
         println!("cargo:rerun-if-env-changed={var}");
-    }
-    {
-        let dst = Path::new(&out).join("spinner");
-        let bytes = match env::var("PLANAI_SPINNER_BIN") {
-            Ok(p) if !p.is_empty() => fs::read(&p).unwrap_or_else(|e| panic!("read PLANAI_SPINNER_BIN={p}: {e}")),
-            _ => Vec::new(),
-        };
-        fs::write(&dst, bytes).unwrap();
-        println!("cargo:rerun-if-env-changed=PLANAI_SPINNER_BIN");
     }
     {
         let dst = Path::new(&out).join("bwrap");

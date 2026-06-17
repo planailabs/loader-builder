@@ -1,8 +1,10 @@
-//! The project-agnostic loader runtime substrate: logging/notify, the splash
-//! abstraction (GUI window / desktop dialog / terminal bar / notification), the
-//! component-mount machinery (squashfs FUSE-mount + extract, dmg attach, windows
-//! dir-in-place), the NixOS FHS-entry (squashfuse-mount the closure + bubblewrap
-//! re-exec), the component-pool discovery, the cache root + single-instance lock.
+//! The project-agnostic loader runtime substrate: logging, the component-mount
+//! machinery (squashfs FUSE-mount + extract, dmg attach, windows dir-in-place), the
+//! NixOS FHS-entry (squashfuse-mount the closure + bubblewrap re-exec), the
+//! component-pool discovery, the cache root + single-instance lock. The launch-time
+//! progress UI (splash window / dialog / terminal bar / notification) lives in
+//! `loader-splash`; this module re-exports its surface and keeps a thin [`show_splash`]
+//! wrapper that injects the cache tools dir + the localized empty-text default.
 //!
 //! Extracted verbatim from the plan.ai launcher's main.rs. The consuming launcher
 //! re-exports these (`pub(crate) use loader_core::*`) and its lifecycle state machine
@@ -17,7 +19,13 @@ use std::process::Command;
 pub const SQUASHFUSE_LL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/squashfuse_ll"));
 pub const UNSQUASHFS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/unsquashfs"));
 pub const BWRAP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bwrap"));
-pub const SPINNER_BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/spinner"));
+
+// The launch-time progress UI (splash window / dialog / terminal bar / notification) is
+// its own library now; re-export its surface so consumers (and this crate's lifecycle)
+// keep calling `notify` / `kill_spinner` / `Splash` / `SplashOpts` unqualified. The
+// `show_splash` entry point is wrapped below to inject the cache-derived tools dir and
+// the localized empty-text default.
+pub use loader_splash::{kill_spinner, notify, Splash, SplashOpts, SpinnerHandle, TermBar};
 
 pub struct Mount {
     pub dest: PathBuf,
@@ -33,103 +41,17 @@ pub fn log(msg: &str) {
     eprintln!("[plan-ai] {msg}");
 }
 
-/// Best-effort cross-platform desktop notification (notify-rust).
-pub fn notify(title: &str, body: &str) {
-    let _ = notify_rust::Notification::new().summary(title).body(body).show();
-}
-
-/// A running splash — the single shared progress abstraction for GUI + terminal.
-pub enum Splash {
-    Proc(std::process::Child),
-    Term(TermBar),
-    Notify,
-}
-
-impl Splash {
-    pub fn set_text(&mut self, text: &str) {
-        match self {
-            Splash::Proc(child) => write_proc_line(child, &format!("#{text}")),
-            Splash::Term(bar) => bar.set_text(text),
-            Splash::Notify => {}
-        }
+/// Show the splash — the one entry point every progress site uses. Thin wrapper over
+/// [`loader_splash::show_splash`] that injects this crate's two owned concerns: the
+/// cache-derived tools dir (where the embedded spinner is materialized) and the localized
+/// empty-text default (i18n lives here, not in the splash library).
+pub fn show_splash(opts: SplashOpts) -> Option<Splash> {
+    let tools = cache_root().join("root").join("tools");
+    if opts.text.is_empty() {
+        let text = crate::i18n::t("starting-preparing", opts.brand);
+        return loader_splash::show_splash(SplashOpts { text: &text, ..opts }, &tools);
     }
-    pub fn set_progress(&mut self, pct: u8) {
-        match self {
-            Splash::Proc(child) => write_proc_line(child, &pct.min(100).to_string()),
-            Splash::Term(bar) => bar.set_progress(pct),
-            Splash::Notify => {}
-        }
-    }
-    pub fn close(self) {
-        match self {
-            Splash::Proc(mut child) => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            Splash::Term(bar) => bar.close(),
-            Splash::Notify => {}
-        }
-    }
-}
-
-fn write_proc_line(child: &mut std::process::Child, line: &str) {
-    if let Some(stdin) = child.stdin.as_mut() {
-        use std::io::Write;
-        let _ = writeln!(stdin, "{line}");
-        let _ = stdin.flush();
-    }
-}
-
-/// In-process terminal progress backend (a single `\r`-redrawn line on stderr).
-pub struct TermBar {
-    label: String,
-    progress: bool,
-    pct: u8,
-}
-
-impl TermBar {
-    const WIDTH: usize = 24;
-    fn new(label: String, progress: bool) -> Self {
-        let bar = TermBar { label, progress, pct: 0 };
-        bar.draw();
-        bar
-    }
-    fn draw(&self) {
-        use std::io::Write;
-        let mut err = std::io::stderr();
-        if self.progress {
-            let filled = (self.pct as usize * Self::WIDTH) / 100;
-            let bar: String = "█".repeat(filled) + &"░".repeat(Self::WIDTH - filled);
-            let _ = write!(err, "\r[plan-ai] {} ▕{}▏ {:>3}%", self.label, bar, self.pct);
-        } else {
-            let _ = write!(err, "\r[plan-ai] {} …", self.label);
-        }
-        let _ = err.flush();
-    }
-    fn set_text(&mut self, text: &str) {
-        self.label = text.to_string();
-        self.draw();
-    }
-    fn set_progress(&mut self, pct: u8) {
-        self.pct = pct.min(100);
-        self.draw();
-    }
-    fn close(self) {
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr());
-    }
-}
-
-/// Shared handle to the launch-time splash (closed on /api/ready, timeout, or exit).
-pub type SpinnerHandle = std::sync::Arc<std::sync::Mutex<Option<Splash>>>;
-
-/// Close the splash if it's still up. Idempotent (Option::take).
-pub fn kill_spinner(h: &SpinnerHandle) {
-    if let Ok(mut g) = h.lock() {
-        if let Some(splash) = g.take() {
-            splash.close();
-        }
-    }
+    loader_splash::show_splash(opts, &tools)
 }
 
 /// Roots beside the launcher where the shared components/ pool lives.
@@ -815,225 +737,6 @@ pub fn teardown(mounts: &[Mount]) {
             MountKind::None => {}
         }
     }
-}
-
-/// Is `bin` an executable on $PATH?
-#[cfg(target_os = "linux")]
-fn in_path(bin: &str) -> bool {
-    which::which(bin).is_ok()
-}
-
-/// Options for the splash window.
-#[derive(Clone, Copy)]
-pub struct SplashOpts<'a> {
-    pub text: &'a str,
-    pub progress: bool,
-    /// Product brand — the dialog/notification title, and the brand filled into the
-    /// localized default when `text` is empty. Pass [`crate::lifecycle::Project::brand`].
-    pub brand: &'a str,
-}
-
-#[cfg(target_os = "linux")]
-fn spawn_system_progress_dialog(opts: SplashOpts) -> Option<std::process::Child> {
-    use std::io::IsTerminal;
-    use std::process::Stdio;
-    let title = opts.brand;
-    let text = if opts.text.is_empty() { crate::i18n::t("starting-preparing", opts.brand) } else { opts.text.to_string() };
-    let have_display = ["DISPLAY", "WAYLAND_DISPLAY"]
-        .iter()
-        .any(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false));
-    if have_display && in_path("zenity") {
-        let mut c = Command::new("zenity");
-        c.args(["--progress", "--no-cancel", "--auto-close", "--width=360"]);
-        if !opts.progress {
-            c.arg("--pulsate");
-        }
-        return c
-            .arg(format!("--title={title}"))
-            .arg(format!("--text={text}"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
-    }
-    if have_display && in_path("kdialog") {
-        return Command::new("kdialog")
-            .arg(format!("--title={title}"))
-            .args(["--progressbar", &text, "0"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
-    }
-    if have_display && in_path("yad") {
-        let mut c = Command::new("yad");
-        c.args(["--progress", "--no-buttons", "--auto-close"]);
-        if !opts.progress {
-            c.arg("--pulsate");
-        }
-        return c
-            .arg(format!("--title={title}"))
-            .arg(format!("--text={text}"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
-    }
-    if std::io::stderr().is_terminal() && in_path("dialog") {
-        return Command::new("dialog")
-            .args(["--title", title, "--gauge", &text, "8", "70", "0"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .ok();
-    }
-    log("no system dialog (zenity/kdialog/yad/dialog) found — no splash");
-    None
-}
-
-/// Write the embedded splash spinner (or a PLANAI_SPINNER dev override) + chmod +x.
-fn materialize_spinner() -> Option<PathBuf> {
-    let tools = cache_root().join("root").join("tools");
-    let _ = fs::create_dir_all(&tools);
-    let name = if cfg!(target_os = "windows") { "plan-ai-spinner.exe" } else { "plan-ai-spinner" };
-    let bin = tools.join(name);
-    let written = if !SPINNER_BIN.is_empty() {
-        match fs::write(&bin, SPINNER_BIN) {
-            Ok(()) => true,
-            Err(e) => { log(&format!("spinner: write {} failed: {e}", bin.display())); false }
-        }
-    } else if let Some(dev) = std::env::var_os("PLANAI_SPINNER").map(PathBuf::from).filter(|p| p.exists()) {
-        match fs::copy(&dev, &bin) {
-            Ok(_) => true,
-            Err(e) => { log(&format!("spinner: copy dev override failed: {e}")); false }
-        }
-    } else {
-        log("spinner: no embedded binary (built without PLANAI_SPINNER_BIN) and no PLANAI_SPINNER override");
-        false
-    };
-    if !written {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&bin, fs::Permissions::from_mode(0o755));
-    }
-    Some(bin)
-}
-
-/// Probe ONCE whether the embedded splash window can come up here (cached).
-fn splash_renders_here() -> bool {
-    use std::process::Stdio;
-    use std::sync::OnceLock;
-    use std::time::{Duration, Instant};
-    static OK: OnceLock<bool> = OnceLock::new();
-    *OK.get_or_init(|| {
-        let Some(bin) = materialize_spinner() else { return false };
-        let mut cmd = Command::new(&bin);
-        cmd.arg("--selftest").stdin(Stdio::null()).stdout(Stdio::null());
-        if std::env::var_os("PLANAI_SPINNER_DEBUG").is_some() {
-            cmd.stderr(Stdio::inherit());
-        } else {
-            cmd.stderr(Stdio::null());
-        }
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => { log(&format!("spinner: selftest spawn failed: {e}")); return false; }
-        };
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let ok = status.success();
-                    if ok {
-                        log("spinner: selftest passed — GUI splash usable here");
-                    } else {
-                        log(&format!("spinner: selftest failed ({status}) — falling back (set PLANAI_SPINNER_DEBUG to see why)"));
-                    }
-                    return ok;
-                }
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        log("spinner: selftest timed out — falling back");
-                        return false;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => { log(&format!("spinner: selftest wait failed: {e}")); return false; }
-            }
-        }
-    })
-}
-
-/// Spawn the embedded splash window in the chosen mode.
-fn spawn_splash_window(opts: SplashOpts) -> Option<std::process::Child> {
-    use std::process::Stdio;
-    let bin = materialize_spinner()?;
-    let mut cmd = Command::new(&bin);
-    cmd.arg("--text").arg(opts.text);
-    if opts.progress {
-        cmd.arg("--progress").stdin(Stdio::piped());
-    } else {
-        cmd.arg("--watch-stdin").stdin(Stdio::piped());
-    }
-    cmd.stdout(Stdio::null());
-    if std::env::var_os("PLANAI_SPINNER_DEBUG").is_some() {
-        cmd.stderr(Stdio::inherit());
-    } else {
-        cmd.stderr(Stdio::null());
-    }
-    match cmd.spawn() {
-        Ok(child) => Some(child),
-        Err(e) => { log(&format!("spinner: spawn {} failed: {e}", bin.display())); None }
-    }
-}
-
-/// Show the splash — the one entry point every progress site uses.
-pub fn show_splash(opts: SplashOpts) -> Option<Splash> {
-    // Prefer the native spinner window wherever it can actually render — proven
-    // once by a selftest (a real window + framebuffer). The system progress
-    // dialog is a genuine LAST resort, not a NixOS default: NixOS used to
-    // short-circuit straight to it, so the indeterminate splashes (starting /
-    // quitting) showed a system *progress bar* even inside the FHS sandbox where
-    // the spinner renders fine (is_nixos() stays true there). Let the selftest
-    // decide everywhere; on bare NixOS (no FHS / no dynamic linker) it fails fast
-    // and we still fall back.
-    if splash_renders_here() {
-        if let Some(child) = spawn_splash_window(opts) {
-            log("splash spinner shown");
-            return Some(Splash::Proc(child));
-        }
-    }
-    Some(fallback_splash(opts))
-}
-
-/// The non-GUI splash, tried in order, ALWAYS yielding something.
-fn fallback_splash(opts: SplashOpts) -> Splash {
-    #[cfg(target_os = "linux")]
-    if let Some(child) = spawn_system_progress_dialog(opts) {
-        return Splash::Proc(child);
-    }
-    if let Some(s) = term_splash(opts) {
-        return s;
-    }
-    let text = if opts.text.is_empty() { crate::i18n::t("starting-preparing", opts.brand) } else { opts.text.to_string() };
-    notify(opts.brand, &text);
-    log("splash: no GUI/dialog/tty available — showed a desktop notification");
-    Splash::Notify
-}
-
-fn term_splash(opts: SplashOpts) -> Option<Splash> {
-    use std::io::IsTerminal;
-    if std::io::stderr().is_terminal() {
-        log("splash: terminal progress line (no GUI/dialog available)");
-        return Some(Splash::Term(TermBar::new(opts.text.to_string(), opts.progress)));
-    }
-    None
 }
 
 #[cfg(test)]

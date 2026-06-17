@@ -1,0 +1,11 @@
+[package]
+name = "loader-splash"
+version = "0.1.0"
+edition = "2021"
+description = "The loader's launch-time progress UI: the single splash abstraction (native spinner window / desktop progress dialog / terminal bar / notification) shown while the runtime mounts, before the product's own window appears. Embeds the cross-built plan-ai-spinner binary and falls back through the chain so every environment — GUI desktop, RDP/headless, bare TTY — gets feedback. loader-core re-exports these and drives them."
+
+[dependencies]
+# Locate zenity/kdialog/yad/dialog for the desktop progress-dialog fallback.
+which = "7"
+# Cross-platform desktop notification (the last-resort splash).
+notify-rust = "4"
