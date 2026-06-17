@@ -2,10 +2,12 @@
 //! down (Electron + supervisor + mounts gone), with a determinate progress splash.
 //!
 //! Power-loss invariant: each managed file is always either the whole old or the
-//! whole new file (we copy to `<path>.new`, fsync, sha-verify, then same-dir
-//! rename), partial bytes only ever live in reclaimable `.new` temps, and the
+//! whole new file (we copy to a same-dir temp, fsync, sha-verify, then rename),
+//! partial bytes only ever live in reclaimable temps (`.hbr-new.*` / `.old`), and the
 //! manifest (update.json) is committed LAST — so an interrupted apply boots the
 //! intact old version. A journal (.update-applying.json) lets a reboot resume.
+//! The temp carries the dest's extension so FAT `showexec` still marks a renamed
+//! `.exe` launcher executable (see `tmp_path`).
 
 use std::path::{Path, PathBuf};
 
@@ -216,7 +218,7 @@ fn place_file(src: &Path, dest: &Path, sha: Option<&str>, exec: bool, me: Option
         return Ok(());
     }
 
-    let tmp = with_ext(dest, "new");
+    let tmp = tmp_path(dest);
     std::fs::copy(src, &tmp)?;
     if let Some(want) = sha {
         if !want.is_empty() {
@@ -252,6 +254,21 @@ fn unpack_zip(zip_path: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Same-dir temp for the atomic copy+rename. CRITICAL on FAT/vfat: `rename` keeps the
+/// TEMP's 8.3 short name for the final file, and an auto-mount's `showexec` grants +x only
+/// when that short-name extension is EXE/COM/BAT. A `<name>.new` suffix yields a non-EXE
+/// short extension (e.g. `hilbertraum.linux-x64.exe.new` → `…LIN`), so a launcher placed by
+/// the updater lands NON-executable. Give the temp the DEST's extension (a single-dot,
+/// 8.3-clean hidden name) so the short-name extension matches dest and survives the rename.
+fn tmp_path(dest: &Path) -> PathBuf {
+    let dir = dest.parent().unwrap_or_else(|| Path::new("."));
+    match dest.extension().and_then(|e| e.to_str()) {
+        Some(ext) => dir.join(format!(".hbr-new.{ext}")),
+        None => dir.join(".hbr-new"),
+    }
+}
+
+#[cfg(target_os = "windows")] // only the windows self-replace `.old` rename uses it now
 fn with_ext(p: &Path, ext: &str) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
     s.push(".");
@@ -331,7 +348,7 @@ fn cleanup_orphans(root: &Path) {
             }
             if p.is_dir() {
                 walk(&p, depth + 1);
-            } else if name.ends_with(".new") || name.ends_with(".old") {
+            } else if name.ends_with(".new") || name.ends_with(".old") || name.starts_with(".hbr-new") {
                 let _ = std::fs::remove_file(&p);
             }
         }
