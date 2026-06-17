@@ -650,6 +650,18 @@ pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_ext
     detach_stale_mount(dest);
     let squashfs = comp.join(format!("{base}.squashfs"));
     if squashfs.exists() {
+        // Start from a clean `dest`. A prior *extraction* (MountKind::None) leaves plain
+        // files here that teardown never removes; `unsquashfs -f` overwrites name-collisions
+        // but never deletes orphans and can't replace the read-only (0444) files an earlier
+        // extract left — so a file from a different build (e.g. a newer Electron's
+        // v8_context_snapshot.bin) survives and mismatches the freshly written binary,
+        // aborting with "Version mismatch between V8 binary and snapshot". Wiping first
+        // guarantees a faithful image, and an empty dir also lets squashfuse mount in place
+        // of the slower extract fallback (a populated dir makes the FUSE mount fail).
+        #[cfg(unix)]
+        if !is_mountpoint(dest) {
+            let _ = fs::remove_dir_all(dest);
+        }
         fs::create_dir_all(dest)?;
         if !force_extract {
             if let Some(sf) = ensure_tool(tools_dir, "squashfuse_ll", SQUASHFUSE_LL) {
