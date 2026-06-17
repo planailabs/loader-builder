@@ -23,4 +23,20 @@ fn main() {
     );
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("features.rs");
     fs::write(&out, code).expect("write features.rs");
+
+    // Bake the fallback update URL from loader.toml [manifest].update_url. The flake passes it
+    // as PLANAI_UPDATE_URL; this is what a drive with NO local manifest falls back to, so it
+    // must be the PRODUCT's update server. There is intentionally NO hardcoded fallback — if a
+    // build doesn't pass PLANAI_UPDATE_URL the default is empty, so the updater never phones a
+    // wrong/foreign server (the launcher just runs from the local pool). Each product's flake
+    // bakes its own URL.
+    println!("cargo:rerun-if-env-changed=PLANAI_UPDATE_URL");
+    let url = env::var("PLANAI_UPDATE_URL").unwrap_or_default();
+    let url_code = format!(
+        "/// Fallback update URL when a drive has no local manifest — baked from loader.toml\n\
+         /// `[manifest].update_url` via PLANAI_UPDATE_URL (see build.rs).\n\
+         pub const DEFAULT_UPDATE_URL: &str = {url:?};\n"
+    );
+    let url_out = Path::new(&env::var("OUT_DIR").unwrap()).join("default_url.rs");
+    fs::write(&url_out, url_code).expect("write default_url.rs");
 }

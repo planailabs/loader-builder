@@ -251,6 +251,11 @@ fn short(commit: &str) -> &str {
 pub async fn check_and_predownload(up: Handle) {
     up.set(UpdateStatus { state: UpdateState::Checking, ..UpdateStatus::idle() });
     let url = update_url();
+    if url.is_empty() {
+        crate::log("update: no update server configured (loader.toml [manifest].update_url empty) — skipping");
+        up.set(UpdateStatus::idle());
+        return;
+    }
     let sel = read_selection();
     crate::log(&format!(
         "update: checking {url} for platform(s) [{}], feature(s) [{}]",

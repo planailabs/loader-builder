@@ -20,9 +20,10 @@ use sha2::{Digest, Sha256};
 pub mod update;
 pub use update::{UpdateState, UpdateStatus};
 
-/// A reasonable default update server when a manifest carries none. Projects set
-/// their own via `[manifest].update_url` in `loader.toml` → [`generate`]'s arg.
-pub const DEFAULT_UPDATE_URL: &str = "https://usb-update.plan.ai";
+// The fallback update server when a drive carries no local manifest. NOT hardcoded: the
+// launcher build bakes the project's `[manifest].update_url` from loader.toml here via
+// PLANAI_UPDATE_URL (see build.rs), so the loader engine stays project-agnostic.
+include!(concat!(env!("OUT_DIR"), "/default_url.rs"));
 
 /// Data-driven **platform** classification — the project's `loader.toml`
 /// `[manifest.classify]` + `[targets].known`, reified so the generator carries no
