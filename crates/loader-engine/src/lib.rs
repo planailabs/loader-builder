@@ -705,6 +705,8 @@ mod tests {
         root.join("loader.toml").is_file().then_some(root)
     }
 
+    /// The engine is project-agnostic: it reads whichever consumer's loader.toml is
+    /// present (HilbertRaum, plan-ai-usb, …), so assert shape, not a specific product.
     #[test]
     fn parses_loader_toml() {
         let Some(root) = repo_root() else {
@@ -713,16 +715,18 @@ mod tests {
         };
         let txt = std::fs::read_to_string(root.join("loader.toml")).unwrap();
         let cfg = parse(&txt).expect("loader.toml parses");
-        assert_eq!(cfg.manifest.product, "plan-ai-usb");
-        assert!(cfg.components.iter().any(|c| c.name == "ollama"));
+        assert!(!cfg.manifest.product.is_empty(), "product must be set");
+        assert!(!cfg.targets.known.is_empty(), "at least one known target");
+        assert!(!cfg.components.is_empty(), "at least one component");
     }
 
 
     /// Structural soundness of the rendered graph (robust — no dependency on a
-    /// freshly-regenerated, gitignored build.ninja): the engine renders the project's
-    /// loader.toml for linux-x64 without panic, into a well-formed ninja graph — the
-    /// rules + a `default` line, the expected leaf/component/bundle edges, no duplicate
-    /// `build` outputs, and every `stamp`-edge dependency has a producing edge.
+    /// freshly-regenerated, gitignored build.ninja, nor on a specific product): the engine
+    /// renders the project's loader.toml for its first known target without panic, into a
+    /// well-formed ninja graph — the rules + a trailing `default` line, the components/bundle
+    /// edges, the loader-vs-project script prefixing, no duplicate `build` outputs, and every
+    /// `stamp`-edge dependency has a producing edge.
     #[test]
     fn renders_sound_graph() {
         let Some(root) = repo_root() else {
@@ -730,24 +734,21 @@ mod tests {
             return;
         };
         let cfg = parse(&std::fs::read_to_string(root.join("loader.toml")).unwrap()).unwrap();
+        let target = cfg.targets.known.first().expect("a known target").clone();
         let (srcs, tree) = fs_src_fns(root.clone());
         let f = SrcFns { srcs: &srcs, tree: &tree };
-        let g = render(&cfg, &["linux-x64".to_string()], "third_party/loader/scripts", &f);
+        let g = render(&cfg, &[target.clone()], "third_party/loader/scripts", &f);
 
         assert!(g.contains("rule stamp") && g.contains("rule gen"), "missing rules");
-        assert!(g.trim_end().ends_with("default image"), "missing/!last `default image`");
-        // representative edges from the linux-x64 graph
+        assert!(g.trim_end().lines().last().unwrap().starts_with("default "), "missing/!last `default` line");
+        // representative edges, derived from the chosen target rather than a fixed product
         for needle in [
-            "build dist/.ninja/download.stamp:",
-            "build dist/.ninja/comp-ollama-linux-amd64.stamp:",
-            "build dist/.ninja/comp-runtime-linux-x64.stamp:",
-            "build dist/.ninja/components.stamp:",
-            "build dist/.ninja/bundle-linux-x64.stamp:",
-            "build dist/plan-ai-usb.img: gen",
-            "third_party/loader/scripts/nix-component.sh", // loader-script prefix applied
-            "./scripts/fetch-vendor.sh",                   // project script stays ./scripts
+            "build dist/.ninja/components.stamp:".to_string(),
+            format!("build dist/.ninja/bundle-{target}.stamp:"),
+            "third_party/loader/scripts/".to_string(), // loader-script prefix applied
+            "./scripts/".to_string(),                  // project scripts stay ./scripts
         ] {
-            assert!(g.contains(needle), "rendered graph missing: {needle}");
+            assert!(g.contains(&needle), "rendered graph missing: {needle}");
         }
         // collect declared outputs; no duplicates, and every stamp dep is produced.
         let mut outputs = std::collections::HashSet::new();
