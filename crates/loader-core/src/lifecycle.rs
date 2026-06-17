@@ -338,11 +338,16 @@ impl Ctx {
         let dist = root.join("dist");
         let tools = root.join("tools");
         let _ = std::fs::create_dir_all(&dist);
-        let force_extract = std::env::var_os("PLANAI_FORCE_EXTRACT").is_some();
+        // On NixOS the stack runs inside a bwrap FHS sandbox — a NEW user namespace. A
+        // squashfuse FUSE mount made here on the host is not accessible from that namespace
+        // (no allow_other → the kernel FUSE driver denies the sandbox), so a FUSE-mounted
+        // component appears EMPTY inside and the app can't be found. Extract instead — real
+        // files propagate through the sandbox's `--dev-bind / /`. (Off-NixOS there is no
+        // sandbox, so FUSE mounting is fine and cheaper.)
+        let force_extract = std::env::var_os("PLANAI_FORCE_EXTRACT").is_some() || crate::is_nixos();
         if force_extract {
-            log("PLANAI_FORCE_EXTRACT set — extracting components (no FUSE mount)");
-        } else if crate::is_nixos() {
-            log("NixOS — FUSE-mounting components on the host (extract fallback)");
+            let why = if crate::is_nixos() { "NixOS sandbox can't see host FUSE mounts" } else { "PLANAI_FORCE_EXTRACT set" };
+            log(&format!("{why} — extracting components (no FUSE mount)"));
         }
 
         let mut pctx = PrepareCtx {
