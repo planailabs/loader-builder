@@ -395,6 +395,24 @@ pub struct Plan {
     pub total_bytes: u64,
 }
 
+impl Plan {
+    /// Drop staged removals whose on-disk artifact is already gone.
+    ///
+    /// `diff` stages deletes/wipes purely from the (full) manifest, which always
+    /// lists other platforms' and disabled features' entries. Without this, every
+    /// launch re-stages the same delete/wipe — the plan is never empty, so the
+    /// loader keeps reporting an update and re-applies (re-wiping the same zip
+    /// target) forever. Pruning removals down to what actually exists lets the
+    /// plan settle after the first apply.
+    ///
+    /// `exists` reports whether a drive-relative path is present on disk; it's
+    /// injected so this stays unit-testable without a real filesystem.
+    pub fn prune_absent_removals(&mut self, exists: impl Fn(&str) -> bool) {
+        self.to_delete.retain(|p| exists(p));
+        self.to_wipe_dirs.retain(|d| exists(d));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,6 +677,24 @@ mod tests {
         let remote = manifest(vec![feat("components/linux-x64/hermes.squashfs", "e", &["linux-x64"], "hermes")]);
         let plan = diff(Some(&local), &remote, &sel_feat(&["linux-x64"], &["hermes"]));
         assert_eq!(plan.to_download.len(), 1); // sha changed → re-download
+    }
+
+    #[test]
+    fn prune_absent_removals_drops_gone_artifacts() {
+        let mut plan = Plan {
+            to_delete: vec!["a/here.bin".into(), "a/gone.bin".into()],
+            to_wipe_dirs: vec!["components/win/runtime".into(), "components/mac/runtime".into()],
+            ..Plan::default()
+        };
+        // Only the first delete + first wipe target still exist on the drive.
+        let present = ["a/here.bin", "components/win/runtime"];
+        plan.prune_absent_removals(|p| present.contains(&p));
+        assert_eq!(plan.to_delete, vec!["a/here.bin".to_string()]);
+        assert_eq!(plan.to_wipe_dirs, vec!["components/win/runtime".to_string()]);
+
+        // Everything gone ⇒ no removals staged ⇒ the plan settles (empty).
+        plan.prune_absent_removals(|_| false);
+        assert!(plan.to_delete.is_empty() && plan.to_wipe_dirs.is_empty());
     }
 }
 

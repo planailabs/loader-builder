@@ -95,7 +95,11 @@ fn apply_plan(root: &Path, staging: &Path, remote: &Manifest, sel: &manifest::Se
     // from the drive means a full re-fetch, so apply must place the full set too (the
     // staging holds exactly what the download fetched). Files absent from staging are
     // skipped below, so this stays safe for the resume path.
-    let plan = manifest::diff(update::local_for_plan(remote, sel, root).as_ref(), remote, sel);
+    let mut plan = manifest::diff(update::local_for_plan(remote, sel, root).as_ref(), remote, sel);
+    // Don't carry out removals for artifacts that are already gone — keeps the
+    // delete/wipe counts honest and stops a full manifest from re-wiping a zip
+    // target that was cleared on a previous apply (mirrors the predownload diff).
+    plan.prune_absent_removals(|rel| root.join(rel).exists());
     let total = (plan.to_download.len() + plan.to_delete.len() + plan.to_wipe_dirs.len()) as u64;
     let commit = remote.commit.get(..8).unwrap_or(&remote.commit);
     crate::log(&format!(

@@ -280,12 +280,17 @@ pub async fn check_and_predownload(up: Handle) {
     // Diff against the local manifest — adjusted for missing on-disk artifacts (a
     // heal of just those at the same version, or a full re-fetch across versions;
     // see local_for_plan).
-    let local = local_for_plan(&remote, &sel, &portable_root());
+    let root = portable_root();
+    let local = local_for_plan(&remote, &sel, &root);
     match &local {
         Some(l) => crate::log(&format!("update: local version {} (commit {})", l.version, short(&l.commit))),
         None => crate::log("update: no local manifest (or repairing) — fetching every wanted component"),
     }
-    let plan = manifest::diff(local.as_ref(), &remote, &sel);
+    let mut plan = manifest::diff(local.as_ref(), &remote, &sel);
+    // The manifest is full (lists other platforms' / disabled features' entries),
+    // so diff re-stages the same deletes/wipes every launch. Drop removals whose
+    // artifact is already gone so the plan settles instead of re-applying forever.
+    plan.prune_absent_removals(|rel| root.join(rel).exists());
     if plan.to_download.is_empty() && plan.to_delete.is_empty() && plan.to_wipe_dirs.is_empty() {
         crate::log(&format!("update: already up to date (version {})", remote.version));
         clear_pending_marker();
