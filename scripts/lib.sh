@@ -45,14 +45,15 @@ publish_dir() {  # <tmp-dir> <final-dir>
 
 # --- loader.toml accessors --------------------------------------------------
 # The image/bundle scripts derive their drive layout from loader.toml [layout] +
-# [manifest] (no hardcoded product names). Parse the TOML once via python3 (tomllib;
-# the devshell ships python >=3.11) and query with jq.
+# [manifest] (no hardcoded product names). Parse it via `xtask config-json` — the
+# SAME Rust `toml` parser the rest of the build uses — so there is no second TOML
+# implementation in the build. Memoised per run; jq queries the JSON.
 loader_toml_json() {
   [ -n "${_LOADER_TOML_JSON:-}" ] && { printf '%s' "$_LOADER_TOML_JSON"; return; }
-  need python3
+  need nix
   [ -f "$REPO_ROOT/loader.toml" ] || die "loader.toml not found at $REPO_ROOT"
-  _LOADER_TOML_JSON="$(python3 -c 'import tomllib,json,sys; json.dump(tomllib.load(open(sys.argv[1],"rb")),sys.stdout)' "$REPO_ROOT/loader.toml")" \
-    || die "failed to parse loader.toml"
+  _LOADER_TOML_JSON="$( ( cd "$REPO_ROOT" && nix run ".#xtask" -- config-json ) )" \
+    || die "failed to parse loader.toml (xtask config-json)"
   printf '%s' "$_LOADER_TOML_JSON"
 }
 # loader_cfg <jq-filter> -> value from loader.toml (e.g. '.layout.image_name')

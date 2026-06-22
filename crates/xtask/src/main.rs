@@ -34,6 +34,9 @@ enum Cmd {
     /// Prepare an assembled drive-root for the burned image: drop default-off
     /// feature components + seed the default feature set into platforms.json.
     ImagePrep(ImagePrepArgs),
+    /// Print loader.toml as JSON (the Rust `toml` parser, for shell scripts to query
+    /// with jq — so there is no second TOML parser in the build).
+    ConfigJson,
     /// (Re)write build.ninja describing the whole artifact graph.
     GenNinja,
     /// (Re)write the Makefile from loader.toml [make] (committed; triggers xtask).
@@ -130,6 +133,7 @@ fn main() -> Result<()> {
         Cmd::ComponentsManifest(a) => components_manifest(a),
         Cmd::Tarball(a) => tarball(a),
         Cmd::UpdateTarball(a) => update_tarball(a),
+        Cmd::ConfigJson => config_json(),
         Cmd::GenNinja => {
             write_ninja()?;
             eprintln!("==> wrote build.ninja");
@@ -146,6 +150,17 @@ fn main() -> Result<()> {
 /// The PROJECT root: PLANAI_REPO_ROOT (exported by the Makefile before ninja) else cwd.
 fn repo_root() -> PathBuf {
     std::env::var_os("PLANAI_REPO_ROOT").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+/// Print loader.toml as compact JSON via the Rust `toml` parser. Shell scripts query
+/// it with jq (`loader_cfg`) instead of re-parsing the TOML with python3+tomllib — so
+/// the build has exactly ONE TOML parser (this one), not a second in bash.
+fn config_json() -> Result<()> {
+    let path = repo_root().join("loader.toml");
+    let txt = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let v: toml::Value = toml::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
+    println!("{}", serde_json::to_string(&v).context("loader.toml -> json")?);
+    Ok(())
 }
 
 fn load_cfg() -> Result<(Config, PathBuf)> {
