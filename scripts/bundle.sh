@@ -84,12 +84,15 @@ esac
 # colliding in one `linux` bucket. Matches crates/manifest classify()/current_platform()
 # + the launcher's POOL_TARGET + platforms.json. (nixos-x64/-arm64 fold to linux-<arch>.)
 case "$TARGET" in nixos-x64) GROUP=linux-x64 ;; nixos-arm64) GROUP=linux-arm64 ;; *) GROUP="$TARGET" ;; esac
-# The shipped standalone-launcher filename for this target. linux carries the arch
-# (two arches coexist on one drive/update server); win/mac have a single arch each.
+# The shipped standalone-launcher filename for this target. The base name comes
+# from loader.toml [layout].launcher_name (no product name hardcoded in the engine).
+# linux carries the arch (two arches coexist on one drive/update server); win/mac
+# have a single arch each.
+LAUNCHER_BASE="$(loader_cfg '.layout.launcher_name')"
 case "$TARGET" in
-  linux-*|nixos-*) LAUNCHER_NAME="plan-ai.$GROUP.exe" ;;
-  win-*)           LAUNCHER_NAME="plan-ai.exe" ;;
-  mac-*)           LAUNCHER_NAME="plan-ai.dmg" ;;
+  linux-*|nixos-*) LAUNCHER_NAME="$LAUNCHER_BASE.$GROUP.exe" ;;
+  win-*)           LAUNCHER_NAME="$LAUNCHER_BASE.exe" ;;
+  mac-*)           LAUNCHER_NAME="$LAUNCHER_BASE.dmg" ;;
   *) die "no launcher filename for target $TARGET" ;;
 esac
 # electron-builder OS + arch flags (linux/win) and the unpacked dir it emits.
@@ -321,7 +324,7 @@ place_standalone_launcher() {  # <flake-attr> <binary-in-store> <shipped-name>
   local attr="$1" bin="$2" name="$3" L
   L="$(nix_launcher "$attr" "$bin")"
   cp -f "$L" "$OUT/$name"; chmod +x "$OUT/$name" 2>/dev/null || true
-  case "$name" in *.exe) [ "$name" = plan-ai.exe ] && sign_windows || true ;; esac
+  case "$name" in *.exe) [ "$name" = "$LAUNCHER_BASE.exe" ] && sign_windows || true ;; esac
   log "standalone launcher -> $OUT/$name"
 }
 
@@ -395,7 +398,7 @@ emit_nixos_fhs() {
 # then plan.ai.app. The launcher then finds the shared components/ pool on the USB
 # (it scans /Volumes/* — see components_dir() in launcher/src/main.rs).
 build_mac_launcher_app() {
-  local DMG="$OUT/plan-ai.dmg"; rm -f "$DMG"
+  local DMG="$OUT/$LAUNCHER_BASE.dmg"; rm -f "$DMG"
   # Ad-hoc default (no cert): the whole wrap+sign+dmg is pure + offline, so let nix
   # build it (launcher-mac-arm64-dmg: plan.ai.app, rcodesign ad-hoc, mkDmg in a VM —
   # no host sudo loop-mount). The VM mount + cp -a preserves the .app's exec bit +
@@ -482,7 +485,7 @@ package_mac() {  # @electron/packager (cross) + rcodesign
     'copy_comps_into "$OUT/components/$GROUP"' \
     'emit_app_component "$STAGE"; build_mac_launcher_app'
   rm -rf "$STAGE"
-  log "mac bundle -> $OUT/plan-ai.dmg (launcher) + components/app-$TARGET.dmg + shared $OUT/components/"
+  log "mac bundle -> $OUT/$LAUNCHER_BASE.dmg (launcher) + components/app-$TARGET.dmg + shared $OUT/components/"
 }
 
 # NixOS has no separate bundle: the linux-x64 artifact ships the FHS helper

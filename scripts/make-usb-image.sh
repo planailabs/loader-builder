@@ -23,10 +23,10 @@
 # Layout (everything at the image root; each tiny launcher finds the per-TARGET group
 # components/<target>/ beside it, and models/ + data/ via USB-relative paths). The
 # Electron app itself ships inside its group as app-<target>:
-#   /plan-ai.linux-x64.exe   linux x64 launcher (static musl ELF; chmod +x)
-#   /plan-ai.linux-arm64.exe linux arm64 launcher (static musl ELF; chmod +x)
-#   /plan-ai.exe             windows launcher
-#   /plan-ai.dmg             macOS launcher (dmg holding plan.ai.app; FAT32-safe)
+#   /node-mgmt.linux-x64.exe   linux x64 launcher (static musl ELF; chmod +x)
+#   /node-mgmt.linux-arm64.exe linux arm64 launcher (static musl ELF; chmod +x)
+#   /node-mgmt.exe             windows launcher
+#   /node-mgmt.dmg             macOS launcher (dmg holding plan.ai.app; FAT32-safe)
 #   /components/<target>/    that target's component group (runtime, ollama, ow-assets,
 #                            app, llmfit, manifest.json; linux also nixos-fhs.closure)
 #   /models/   /data/   /README.txt   /update.json   /platforms.json
