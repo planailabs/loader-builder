@@ -95,6 +95,24 @@ pub struct ManifestId {
     pub image_prep: Option<toml::Value>,
     #[serde(default)]
     pub upload: UploadSpec,
+    /// Where the update manifest's version string comes from (a JSON file + JSON
+    /// Pointer). Generic: a consumer points it at its own package.json / VERSION /
+    /// Cargo metadata. Absent → "0.0.0". Keeps the product version out of the tool.
+    #[serde(default)]
+    pub version: Option<VersionSrc>,
+}
+
+/// `[manifest.version]` — read `pointer` (a JSON Pointer, e.g. `/version`) out of the
+/// JSON `file` (repo-root-relative, e.g. `app/package.json`).
+#[derive(Debug, Deserialize)]
+pub struct VersionSrc {
+    pub file: String,
+    #[serde(default = "default_version_pointer")]
+    pub pointer: String,
+}
+
+fn default_version_pointer() -> String {
+    "/version".into()
 }
 
 /// `[manifest.upload]` — where `xtask upload` looks for the built tarball when no

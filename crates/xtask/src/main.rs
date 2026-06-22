@@ -27,6 +27,10 @@ enum Cmd {
     ComponentsManifest(ComponentsManifestArgs),
     /// Assemble the update-server tarball: manifest.json + files/<path>.
     Tarball(TarballArgs),
+    /// Build the update tarball from the bundle: assemble the drive-content mirror
+    /// (launchers + extra paths from loader.toml [layout]) then tar it. The
+    /// loader.toml-driven replacement for make-update-tarball.sh.
+    UpdateTarball(UpdateTarballArgs),
     /// Prepare an assembled drive-root for the burned image: drop default-off
     /// feature components + seed the default feature set into platforms.json.
     ImagePrep(ImagePrepArgs),
@@ -100,12 +104,32 @@ struct TarballArgs {
     built_at: String,
 }
 
+#[derive(clap::Args)]
+struct UpdateTarballArgs {
+    /// Output tarball. Default: loader.toml [manifest.upload].default_tarball,
+    /// else dist/<product>-update.tar.gz (relative to the repo root).
+    out: Option<PathBuf>,
+    /// Override the version (default: loader.toml [manifest.version], else 0.0.0).
+    #[arg(long, default_value = "")]
+    version: String,
+    /// Override the commit (default: `git rev-parse HEAD`).
+    #[arg(long, default_value = "")]
+    commit: String,
+    /// Override the update URL (default: loader.toml [manifest].update_url).
+    #[arg(long, default_value = "")]
+    url: String,
+    /// Override the build timestamp (default: current UTC, ISO-8601).
+    #[arg(long, default_value = "")]
+    built_at: String,
+}
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::GenManifest(a) => gen_manifest(a),
         Cmd::ImagePrep(a) => image_prep(a),
         Cmd::ComponentsManifest(a) => components_manifest(a),
         Cmd::Tarball(a) => tarball(a),
+        Cmd::UpdateTarball(a) => update_tarball(a),
         Cmd::GenNinja => {
             write_ninja()?;
             eprintln!("==> wrote build.ninja");
@@ -302,18 +326,26 @@ fn gen_manifest(a: ManifestArgs) -> Result<()> {
 
 fn tarball(a: TarballArgs) -> Result<()> {
     let (cfg, _root) = load_cfg()?;
-    let table = classify_table(&cfg);
-    let url = effective_url(&cfg, &a.url);
     let root = std::fs::canonicalize(&a.root).with_context(|| format!("canonicalize {}", a.root.display()))?;
-    let m = loader_manifest::generate(&root, &cfg.manifest.product, &a.version, &a.commit, &url, &a.built_at, &table)
+    build_tarball(&cfg, &root, &a.out, &a.version, &a.commit, &a.url, &a.built_at)
+}
+
+/// Scan a drive-content `root`, generate the update manifest + 404 landing, and tar
+/// `{manifest.json, 404.html, files/<…>}` to `out` (`tar -h` dereferences the mirror's
+/// symlinks). Shared by `tarball` (pre-built root) and `update-tarball` (root assembled
+/// from loader.toml [layout]).
+fn build_tarball(cfg: &Config, root: &Path, out: &Path, version: &str, commit: &str, url_arg: &str, built_at: &str) -> Result<()> {
+    let table = classify_table(cfg);
+    let url = effective_url(cfg, url_arg);
+    let m = loader_manifest::generate(root, &cfg.manifest.product, version, commit, &url, built_at, &table)
         .with_context(|| format!("scanning {}", root.display()))?;
-    let stage = a.out.with_extension("stage");
+    let stage = out.with_extension("stage");
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
-    std::os::unix::fs::symlink(&root, stage.join("files"))?;
+    std::os::unix::fs::symlink(root, stage.join("files"))?;
     std::fs::write(stage.join("manifest.json"), m.to_json_pretty())?;
-    std::fs::write(stage.join("404.html"), landing_404(&cfg, &url))?;
-    if let Some(parent) = a.out.parent() {
+    std::fs::write(stage.join("404.html"), landing_404(cfg, &url))?;
+    if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut cmd = Command::new("tar");
@@ -323,11 +355,124 @@ fn tarball(a: TarballArgs) -> Result<()> {
     } else {
         cmd.arg("-z");
     }
-    cmd.arg("-chf").arg(&a.out).arg("manifest.json").arg("404.html").arg("files");
+    cmd.arg("-chf").arg(out).arg("manifest.json").arg("404.html").arg("files");
     run(&mut cmd).context("creating tarball")?;
     let _ = std::fs::remove_dir_all(&stage);
-    eprintln!("==> update tarball -> {} ({} files)", a.out.display(), m.files.len());
+    eprintln!("==> update tarball -> {} ({} files)", out.display(), m.files.len());
     Ok(())
+}
+
+/// Build the update tarball straight from the bundle — the loader.toml-driven
+/// replacement for make-update-tarball.sh. Assemble a symlink mirror of exactly the
+/// drive contents (the per-target launchers from [layout.launcher_artifact] + the
+/// extra paths from [layout.extra_files], skipping any missing in the bundle), then
+/// `build_tarball` it. The mirror avoids tarring electron-builder's *-unpacked dirs
+/// that also live under dist/bundle.
+fn update_tarball(a: UpdateTarballArgs) -> Result<()> {
+    let (cfg, root) = load_cfg()?;
+    let bundle = root.join("dist/bundle");
+
+    let out = a.out.unwrap_or_else(|| {
+        let rel = cfg.manifest.upload.default_tarball.clone().unwrap_or_else(|| format!("dist/{}-update.tar.gz", cfg.manifest.product));
+        root.join(rel)
+    });
+    let version = if a.version.is_empty() { resolve_version(&cfg, &root)? } else { a.version.clone() };
+    let commit = if a.commit.is_empty() { git_commit(&root) } else { a.commit.clone() };
+    let built_at = if a.built_at.is_empty() { now_utc() } else { a.built_at.clone() };
+
+    // symlink mirror under dist/.update-mirror; targets are absolute so they resolve
+    // regardless of where build_tarball canonicalizes/tars from.
+    let mirror = root.join("dist/.update-mirror");
+    let _ = std::fs::remove_dir_all(&mirror);
+    std::fs::create_dir_all(&mirror)?;
+    let link = |name: &str| -> Result<bool> {
+        let src = bundle.join(name);
+        if !src.exists() {
+            return Ok(false);
+        }
+        let abs = std::fs::canonicalize(&src).with_context(|| format!("canonicalize {}", src.display()))?;
+        std::os::unix::fs::symlink(&abs, mirror.join(name)).with_context(|| format!("link {name}"))?;
+        eprintln!("==> include {name}");
+        Ok(true)
+    };
+    let mut launchers = 0usize;
+    for name in launcher_files(&cfg) {
+        if link(&name)? {
+            launchers += 1;
+        }
+    }
+    if launchers == 0 {
+        bail!("no launchers in {} — run `make bundles` first", bundle.display());
+    }
+    for name in extra_files(&cfg) {
+        link(&name)?;
+    }
+
+    let mirror = std::fs::canonicalize(&mirror)?;
+    let res = build_tarball(&cfg, &mirror, &out, &version, &commit, &a.url, &built_at);
+    let _ = std::fs::remove_dir_all(&mirror);
+    res?;
+    eprintln!("==> update tarball -> {} (url={} commit={})", out.display(), effective_url(&cfg, &a.url), &commit[..commit.len().min(8)]);
+    Ok(())
+}
+
+/// `[layout.launcher_artifact]` values — the per-target launcher filenames.
+fn launcher_files(cfg: &Config) -> Vec<String> {
+    cfg.layout
+        .as_ref()
+        .and_then(|l| l.get("launcher_artifact"))
+        .and_then(|v| v.as_table())
+        .map(|t| t.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// `[layout.extra_files]` — extra bundle-relative paths packed beside the launchers.
+fn extra_files(cfg: &Config) -> Vec<String> {
+    cfg.layout
+        .as_ref()
+        .and_then(|l| l.get("extra_files"))
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// Resolve the manifest version from loader.toml [manifest.version] (a JSON file +
+/// JSON Pointer). Absent → "0.0.0".
+fn resolve_version(cfg: &Config, root: &Path) -> Result<String> {
+    let Some(vs) = &cfg.manifest.version else {
+        return Ok("0.0.0".into());
+    };
+    let p = root.join(&vs.file);
+    let txt = std::fs::read_to_string(&p).with_context(|| format!("reading version from {}", p.display()))?;
+    let json: serde_json::Value = serde_json::from_str(&txt).with_context(|| format!("parsing {}", p.display()))?;
+    json.pointer(&vs.pointer)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| anyhow::anyhow!("[manifest.version]: {} has no string at pointer {}", vs.file, vs.pointer))
+}
+
+/// `git rev-parse HEAD` at `root`, or "" when not a repo.
+fn git_commit(root: &Path) -> String {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Current UTC time, ISO-8601 (`date -u`), or "" if date is unavailable.
+fn now_utc() -> String {
+    Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// The update host's 404 / landing page. Links come from loader.toml `[layout]`
