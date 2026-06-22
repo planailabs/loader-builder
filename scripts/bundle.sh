@@ -195,7 +195,10 @@ write_os_manifest() {  # <group-dir>
 # exits and the OS drops the lock.)
 APP_LOCK="$APP/.stage.lock"
 app_pkg_lock()    { exec 9>"$APP_LOCK"; flock 9 || die "could not acquire app packaging lock"; }
-app_pkg_unlock()  { flock -u 9 2>/dev/null || true; exec 9>&- 2>/dev/null || true; }
+# Group the fd-close so its `2>/dev/null` doesn't become a *permanent* stderr
+# redirect: `exec <redir>` with no command applies the redirect to the whole shell,
+# which would silently swallow every later error (and hide real bundle failures).
+app_pkg_unlock()  { flock -u 9 2>/dev/null || true; { exec 9>&-; } 2>/dev/null || true; }
 ensure_app_deps() { [ -x "$APP/node_modules/.bin/electron-builder" ] || ( cd "$APP" && npm ci ); }
 mkdir -p "$OUT"
 
