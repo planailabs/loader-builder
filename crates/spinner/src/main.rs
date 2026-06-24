@@ -138,6 +138,9 @@ struct App {
     started: Instant,
     frames: u32,
     window: Option<Rc<Window>>,
+    /// Eased progress actually drawn — walks toward the target `frac` each frame so the
+    /// bar glides instead of jumping between reported percentages.
+    shown_frac: f32,
     // Context must outlive the surface, so keep it alive in the struct.
     _context: Option<softbuffer::Context<Rc<Window>>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
@@ -179,6 +182,7 @@ fn main() -> std::process::ExitCode {
         started: Instant::now(),
         frames: 0,
         window: None,
+        shown_frac: 0.0,
         _context: None,
         surface: None,
         init_error: None,
@@ -241,6 +245,14 @@ impl App {
             Err(_) => return,
         };
         let (frac, label) = self.shared.lock().map(|s| (s.frac, s.label.clone())).unwrap_or((0.0, String::new()));
+        // Ease the drawn fraction toward the reported target (~15%/frame), snapping when
+        // within half a percent so it settles cleanly. about_to_wait keeps redrawing each
+        // ~33ms tick, so the bar animates between steps instead of jumping. ponytail: fixed
+        // per-frame factor, not time-corrected — fine at a steady ~30fps splash.
+        self.shown_frac += (frac - self.shown_frac) * 0.15;
+        if (frac - self.shown_frac).abs() < 0.005 {
+            self.shown_frac = frac;
+        }
         let scale = (w as f32 / WIN_W as f32).max(1.0); // honour HiDPI physical size
 
         for px in buf.iter_mut() {
@@ -254,7 +266,7 @@ impl App {
         } else if let Some(level) = self.level {
             (Mode::Level(level), label)
         } else if self.progress {
-            (Mode::Progress(frac), label)
+            (Mode::Progress(self.shown_frac), label)
         } else {
             (Mode::Spinner, label)
         };
