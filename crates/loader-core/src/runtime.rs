@@ -668,6 +668,90 @@ fn make_junction(dest: &Path, src: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Extract `squashfs` into a per-version dir under `<dist>/.slots/<base>-<tag>/`
+/// and symlink `dest` at it, instead of extracting in place. Benefits: a different
+/// build's leftover files can't survive at `dest` (each version is its own dir),
+/// the swap is atomic (one symlink), and old versions are GC'd rather than piling
+/// up read-only. The version `tag` is a cheap fingerprint of the squashfs (size +
+/// mtime) — extraction is skipped when that version is already unpacked.
+#[cfg(unix)]
+fn extract_versioned(base: &str, squashfs: &Path, dest: &Path, tools_dir: &Path) -> std::io::Result<MountKind> {
+    let us = ensure_tool(tools_dir, "unsquashfs", UNSQUASHFS)
+        .ok_or_else(|| std::io::Error::other("no unsquashfs available"))?;
+    let tag = version_tag(squashfs);
+    let slots = dest.parent().map(|p| p.join(".slots")).unwrap_or_else(|| PathBuf::from(".slots"));
+    let vdir = slots.join(format!("{base}-{tag}"));
+    let marker = vdir.join(".extracted"); // written only after a full, successful extract
+
+    if !marker.exists() {
+        let _ = fs::remove_dir_all(&vdir); // clear a half-extracted leftover
+        fs::create_dir_all(&vdir)?;
+        log(&format!("{base}: extracting v{tag} (squashfs)"));
+        let ok = Command::new(&us)
+            .args(["-f", "-no-progress", "-d"])
+            .arg(&vdir)
+            .arg(squashfs)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            let _ = fs::remove_dir_all(&vdir);
+            return Err(std::io::Error::other("unsquashfs failed"));
+        }
+        let _ = fs::write(&marker, tag.as_bytes());
+    } else {
+        log(&format!("{base}: reusing extracted v{tag}"));
+    }
+
+    // Point `dest` at the versioned dir (replacing the empty dir provide() made for
+    // the FUSE attempt). teardown sees MountKind::None — nothing to unmount.
+    let _ = fs::remove_dir_all(dest);
+    if let Some(p) = dest.parent() {
+        fs::create_dir_all(p)?;
+    }
+    std::os::unix::fs::symlink(&vdir, dest)?;
+    gc_old_versions(&slots, base, &tag);
+    Ok(MountKind::None)
+}
+
+/// A cheap content fingerprint for a squashfs artifact: its size + mtime, hex.
+/// Avoids hashing a multi-hundred-MB file on every launch; size+mtime changes
+/// whenever an update rewrites the artifact.
+#[cfg(unix)]
+fn version_tag(p: &Path) -> String {
+    fs::metadata(p)
+        .ok()
+        .map(|m| {
+            let size = m.len();
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{size:x}-{mtime:x}")
+        })
+        .unwrap_or_else(|| "0".to_string())
+}
+
+/// Remove every `<slots>/<base>-*` version dir except the one we just linked, so
+/// stale extracted assets from prior versions don't accumulate on the drive.
+#[cfg(unix)]
+fn gc_old_versions(slots: &Path, base: &str, keep_tag: &str) {
+    let keep = format!("{base}-{keep_tag}");
+    let prefix = format!("{base}-");
+    if let Ok(rd) = fs::read_dir(slots) {
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let Some(n) = name.to_str() else { continue };
+            if n.starts_with(&prefix) && n != keep {
+                log(&format!("{base}: removing stale extracted {n}"));
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
 /// Make a component available at `dest`. Returns how it was provided (for teardown).
 pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_extract: bool) -> std::io::Result<MountKind> {
     #[cfg(target_os = "windows")]
@@ -688,16 +772,20 @@ pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_ext
     }
     #[cfg(unix)]
     detach_stale_mount(dest);
+    // A prior versioned extract leaves `dest` as a SYMLINK into `.slots/`. Drop it
+    // before the mountpoint logic below (remove_dir_all chokes on a symlinked dir,
+    // and squashfuse needs a real empty dir to mount onto).
+    #[cfg(unix)]
+    if dest.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        let _ = fs::remove_file(dest);
+    }
     let squashfs = comp.join(format!("{base}.squashfs"));
     if squashfs.exists() {
-        // Start from a clean `dest`. A prior *extraction* (MountKind::None) leaves plain
-        // files here that teardown never removes; `unsquashfs -f` overwrites name-collisions
-        // but never deletes orphans and can't replace the read-only (0444) files an earlier
-        // extract left — so a file from a different build (e.g. a newer Electron's
-        // v8_context_snapshot.bin) survives and mismatches the freshly written binary,
-        // aborting with "Version mismatch between V8 binary and snapshot". Wiping first
-        // guarantees a faithful image, and an empty dir also lets squashfuse mount in place
-        // of the slower extract fallback (a populated dir makes the FUSE mount fail).
+        // Start from a clean `dest` for the FUSE attempt (a populated dir makes the
+        // mount fail). The extract fallback no longer writes here — it extracts into
+        // a per-version `.slots/<base>-<tag>/` dir and symlinks `dest` at it (see
+        // [`extract_versioned`]), so stale files from a different build can't survive
+        // in place and old versions are GC'd rather than overwritten.
         #[cfg(unix)]
         if !is_mountpoint(dest) {
             let _ = fs::remove_dir_all(dest);
@@ -716,20 +804,27 @@ pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_ext
                 }
             }
         }
-        if let Some(us) = ensure_tool(tools_dir, "unsquashfs", UNSQUASHFS) {
-            log(&format!("{base}: extracting (squashfs)"));
-            let ok = Command::new(&us)
-                .args(["-f", "-no-progress", "-d"])
-                .arg(dest)
-                .arg(&squashfs)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok {
-                return Ok(MountKind::None);
-            }
+        #[cfg(unix)]
+        {
+            return extract_versioned(base, &squashfs, dest, tools_dir);
         }
-        return Err(std::io::Error::other("mount/extract squashfs failed"));
+        #[cfg(not(unix))]
+        {
+            if let Some(us) = ensure_tool(tools_dir, "unsquashfs", UNSQUASHFS) {
+                log(&format!("{base}: extracting (squashfs)"));
+                let ok = Command::new(&us)
+                    .args(["-f", "-no-progress", "-d"])
+                    .arg(dest)
+                    .arg(&squashfs)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok {
+                    return Ok(MountKind::None);
+                }
+            }
+            return Err(std::io::Error::other("mount/extract squashfs failed"));
+        }
     }
     let dmg = comp.join(format!("{base}.dmg"));
     if dmg.exists() {

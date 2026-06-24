@@ -45,6 +45,10 @@ include!(concat!(env!("OUT_DIR"), "/colors.rs"));
 const FRAME: Duration = Duration::from_millis(33); // ~30fps; plenty for a splash
 const WIN_W: u32 = 320;
 const WIN_H: u32 = 180;
+/// Vertical centre (as a fraction of window height) of the main graphic — the
+/// spinner ring, the progress bar, and the level badge all sit here so the
+/// different modes occupy the same spot. The label sits below at 0.70.
+const GRAPHIC_CY: f32 = 0.40;
 
 /// Selftest closes after this many painted frames (proof the window renders) or this
 /// wall-clock cap, whichever comes first — so the probe never hangs.
@@ -254,25 +258,33 @@ impl App {
         } else {
             (Mode::Spinner, label)
         };
+        // Wrap the label up front: message mode needs its height to centre the
+        // badge + text as one group; spinner/progress just drop it under the graphic.
+        let lbl_px = 15.0 * scale;
+        let lbl_line_h = self.font.horizontal_line_metrics(lbl_px).map(|m| m.new_line_size).unwrap_or(lbl_px * 1.3);
+        let lines: Vec<String> = if label.is_empty() {
+            Vec::new()
+        } else {
+            let max_w = w as f32 - 24.0 * scale; // 12px side margins
+            // Cap lines to the lower-2/3 of the window so wrapping can't overflow.
+            let max_lines = (((h as f32 * 0.66) / lbl_line_h).floor() as usize).max(1);
+            wrap_text(&self.font, lbl_px, &label, max_w, max_lines)
+        };
+        let draw_label = |fb: &mut Frame, font: &fontdue::Font, top: i32| {
+            for (i, line) in lines.iter().enumerate() {
+                draw_text_centered(fb, font, lbl_px, line, top + (i as f32 * lbl_line_h) as i32, TEXT);
+            }
+        };
         match mode {
-            Mode::Level(level) => draw_symbol(&mut fb, &self.font, scale, level),
+            // The badge sits exactly where the spinner ring does (same GRAPHIC_CY,
+            // its own radius accounted for by centring on that point), so switching
+            // modes doesn't shift the graphic. The label stays at the same bottom
+            // band for EVERY mode, so messages read consistently.
+            Mode::Level(level) => draw_symbol(&mut fb, &self.font, scale, level, (h as f32 * GRAPHIC_CY) as i32),
             Mode::Progress(f) => draw_progress(&mut fb, &self.font, scale, f),
             Mode::Spinner => draw_spinner(&mut fb, scale, self.started.elapsed().as_secs_f32()),
         }
-        if !label.is_empty() {
-            // Word-wrap the label into the space under the spinner/bar (long
-            // translated strings + a throughput suffix easily exceed one line);
-            // whatever still doesn't fit is ellipsized rather than clipped.
-            let px = 15.0 * scale;
-            let max_w = w as f32 - 24.0 * scale; // 12px side margins
-            let line_h = self.font.horizontal_line_metrics(px).map(|m| m.new_line_size).unwrap_or(px * 1.3);
-            let top = (h as f32 * 0.70) as i32;
-            let avail = (h as f32 - 6.0 * scale) - top as f32;
-            let max_lines = ((avail / line_h).floor() as usize).max(1);
-            for (i, line) in wrap_text(&self.font, px, &label, max_w, max_lines).iter().enumerate() {
-                draw_text_centered(&mut fb, &self.font, px, line, top + (i as f32 * line_h) as i32, TEXT);
-            }
-        }
+        draw_label(&mut fb, &self.font, (h as f32 * 0.70) as i32);
         let _ = buf.present();
         self.frames += 1;
     }
@@ -585,7 +597,7 @@ impl Frame<'_> {
 fn draw_spinner(fb: &mut Frame, scale: f32, t: f32) {
     const SPOKES: usize = 12;
     let cx = fb.w as f32 / 2.0;
-    let cy = fb.h as f32 * 0.40;
+    let cy = fb.h as f32 * GRAPHIC_CY;
     let inner = 9.0 * scale;
     let outer = 24.0 * scale;
     let thick = (2.5 * scale).round().max(1.0) as i32;
@@ -623,18 +635,28 @@ fn preview_mode(secs: f32) -> (Mode, String) {
     }
 }
 
-/// Static level badge: a filled accent disc with a centred glyph (ℹ/⚠/✕ rendered
-/// as `i`/`!`/`×`) — the message-mode counterpart to the animated spinner.
-fn draw_symbol(fb: &mut Frame, font: &fontdue::Font, scale: f32, level: Level) {
+/// Static level badge centred at `cy`: a filled accent disc with a centred glyph
+/// (ℹ/⚠/✕ rendered as `i`/`!`/`×`) — the message-mode counterpart to the spinner.
+fn draw_symbol(fb: &mut Frame, font: &fontdue::Font, scale: f32, level: Level, cy: i32) {
     let cx = fb.w as i32 / 2;
-    let cy = (fb.h as f32 * 0.40) as i32;
     let r = (22.0 * scale).round() as i32;
     fb.fill_disc(cx, cy, r, rgb(level.accent()));
-    // White glyph centred in the disc. Roughly centre it vertically by offsetting
-    // the text top half a cap-height above the disc centre.
-    let px = 30.0 * scale;
-    let top = cy - (px * 0.36) as i32;
-    draw_text_centered(fb, font, px, level.glyph(), top, (255, 255, 255));
+    // White glyph centred on the disc centre by its own rasterized bitmap box (not
+    // by font baseline metrics), so `i`/`!`/`×` sit dead-centre regardless of glyph.
+    let ch = level.glyph().chars().next().unwrap_or('?');
+    draw_glyph_centered(fb, font, 30.0 * scale, ch, cx, cy, (255, 255, 255));
+}
+
+/// Draw a single glyph with its rasterized bitmap box centred on `(cx, cy)`.
+fn draw_glyph_centered(fb: &mut Frame, font: &fontdue::Font, px: f32, ch: char, cx: i32, cy: i32, color: (u8, u8, u8)) {
+    let (m, bitmap) = font.rasterize(ch, px.max(6.0));
+    let gx = cx - m.width as i32 / 2;
+    let gy = cy - m.height as i32 / 2;
+    for j in 0..m.height {
+        for i in 0..m.width {
+            fb.put_blend(gx + i as i32, gy + j as i32, color, bitmap[j * m.width + i]);
+        }
+    }
 }
 
 /// Determinate progress bar: a track with a BRAND-filled portion + a percentage label.
@@ -643,7 +665,7 @@ fn draw_progress(fb: &mut Frame, font: &fontdue::Font, scale: f32, frac: f32) {
     let bw = (220.0 * scale) as i32;
     let bh = (12.0 * scale) as i32;
     let x = fb.w as i32 / 2 - bw / 2;
-    let y = (fb.h as f32 * 0.40) as i32;
+    let y = (fb.h as f32 * GRAPHIC_CY) as i32;
     fb.fill_rect(x, y, bw, bh, rgb(TRACK));
     let fill = (bw as f32 * frac) as i32;
     fb.fill_rect(x, y, fill, bh, rgb(BRAND));

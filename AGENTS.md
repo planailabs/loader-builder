@@ -145,6 +145,38 @@ The engine deserializes it into `loader_engine::Config`. Sections:
 
 ---
 
+## Teardown, the process sidecar, and the lifecycle (loader-core)
+
+- **`lifecycle`** drives a run as a `Phase` state machine: `Provision → Prepare →
+  (Delegate | Stack) → Teardown → Apply → Flush → Relaunch → Done`. On NixOS the host
+  mounts, runs the Stack inside the FHS sandbox as a child (Delegate), then tears down.
+- **The FHS child does NOT tear down.** It owns no mounts (the host mounted) and walks
+  only `Prepare → Stack → Done`. The host — a child subreaper — reaps the process tree the
+  child leaves and owns the single teardown. Never reintroduce a child-side teardown.
+- **`teardown` is a tiny sidecar state machine** (host-only): `StopSession` (the project
+  stops its services gracefully) → `ReapTree` (kill the whole process tree so nothing
+  still holds a mount) → `Unmount` (each component mount runs its own `MountState`
+  machine — `Unmounting → Unmounted | Forcing → LazyDetached | Stuck` — verified, never
+  silently treating a busy mount as clean).
+- **`proc` is the process sidecar.** Every process the loader launches (control-plane
+  daemon, electron, llmfit, …) is `track`ed; teardown reaps the registered roots **and
+  their whole subtrees** (so a double-fork / `setsid` escapee is still reached via its
+  registered parent), plus the self-subtree for orphans reparented to the subreaper. The
+  live quitting splash is spared by pid.
+- **Startup reclaims stale mounts and REFUSES on failure.** Before mounting, the host
+  detaches any mounts a crashed prior run left under `dist`; if any can't be cleared it
+  shows an error dialog and exits rather than mounting over a busy dest. We hold the
+  single-instance lock, so those mounts are ours to reclaim.
+- **Extraction is versioned.** The non-FUSE fallback extracts into
+  `dist/.slots/<base>-<tag>/` (`tag` = squashfs size+mtime) and symlinks `dest` at it,
+  GC-ing old versions — so a different build's leftover files can't survive in place.
+- **`show_message(SplashLevel, …)`** is the splash sibling for `info`/`warning`/`error`
+  notices: the spinner binary's `--level` draws a badge (accent disc + `i`/`!`/`×` glyph),
+  with `--show-all-modes` to preview every mode. One `spawn_spinner()` helper is the single
+  place the spinner subprocess is launched.
+
+---
+
 ## Load-bearing details (expensive to re-discover)
 
 - **`PLANAI_REPO_ROOT`.** `scripts/lib.sh` sets `REPO_ROOT="${PLANAI_REPO_ROOT:-$SCRIPT_DIR/..}"`.
@@ -196,3 +228,12 @@ producer) without depending on a freshly-regenerated build.ninja.
   tests before committing.
 - **Keep the render pure.** `loader_engine::render`/`render_makefile` must stay IO-free
   (filesystem reads only via the injected `SrcFns`) so they remain unit-testable.
+- **Every change works on all three OSes (Linux, macOS, Windows).** Gate platform code
+  with `cfg`, never assume `/proc` or unix signals. The teardown reaper enumerates +
+  kills via `sysinfo` (one cross-platform path); the unix path adds graceful SIGTERM +
+  `waitpid` reaping + the subreaper `prctl` via `libc` syscalls.
+- **Prefer a Rust crate over a CLI tool.** Don't shell out where a maintained crate does
+  the job (we use `sysinfo` for process enumeration/kill instead of `ps`/`taskkill`). The
+  ONLY tools we still exec are ones with no crate equivalent and that ARE the mechanism:
+  the embedded `squashfuse`/`unsquashfs`, system `fusermount`/`hdiutil`, and `bwrap` for
+  the FHS namespace. State the reason when you add a new external-tool call.

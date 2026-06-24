@@ -86,12 +86,12 @@ pub fn become_subreaper() {
     }
 }
 
-/// SIGTERM → grace → SIGKILL every process in the kill set of `roots` (each
-/// non-self root plus the full descendant subtree of every root), then
-/// `waitpid`-reap the ones that reparented to us. The set is recomputed each pass
-/// so processes forked mid-shutdown are caught too; `spare` subtrees are skipped.
-/// Off Linux this is a no-op (no /proc tree to walk; those platforms rely on the
-/// graceful StopSession + a forced detach).
+/// Kill every process in the kill set of `roots` (each non-self root plus its full
+/// descendant subtree), recomputing the set each pass so processes forked
+/// mid-shutdown are caught; `spare` subtrees are skipped. Cross-platform via
+/// `sysinfo` for the process tree + the kill: on unix a graceful SIGTERM → grace →
+/// SIGKILL with `waitpid`-reaping; on Windows a forceful terminate (no signals).
+/// On `Instant`-less / unknown targets it falls back to a single terminate sweep.
 pub fn reap_roots(roots: &[u32], grace: Duration, spare: &[u32]) {
     let initial = kill_set(roots, spare);
     if initial.is_empty() {
@@ -99,29 +99,32 @@ pub fn reap_roots(roots: &[u32], grace: Duration, spare: &[u32]) {
     }
     log(&format!("teardown: stopping {} leftover process(es)", initial.len()));
 
-    // Phase 1 — polite SIGTERM to the whole set; wait it out, reaping exits.
+    // Phase 1 — graceful terminate (SIGTERM on unix); wait out the grace window,
+    // reaping exits, re-sweeping for workers forked after the first signal.
     for &pid in &initial {
-        signal(pid, term_signal());
+        terminate(pid, false);
     }
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline {
-        reap_zombies();
-        let alive = kill_set(roots, spare);
-        if alive.is_empty() {
-            return;
+    #[cfg(unix)]
+    {
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            reap_zombies();
+            let alive = kill_set(roots, spare);
+            if alive.is_empty() {
+                return;
+            }
+            for &pid in &alive {
+                terminate(pid, false);
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        // Re-sweep: a service may have forked a worker after the first signal.
-        for &pid in &alive {
-            signal(pid, term_signal());
-        }
-        std::thread::sleep(Duration::from_millis(100));
     }
 
-    // Phase 2 — SIGKILL the survivors, then reap until the set clears. SIGKILLed
-    // processes linger as zombies (visible in /proc) until waited; grandchildren
-    // only become reapable once they reparent to us, so poll rather than reap once.
+    // Phase 2 — hard kill (SIGKILL on unix), then poll until the set clears.
+    // SIGKILLed processes linger as zombies until waited, and grandchildren only
+    // become reapable once they reparent to us, so poll rather than kill once.
     for &pid in &kill_set(roots, spare) {
-        signal(pid, kill_signal());
+        terminate(pid, true);
     }
     let hard_deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -131,12 +134,11 @@ pub fn reap_roots(roots: &[u32], grace: Duration, spare: &[u32]) {
             return;
         }
         if Instant::now() >= hard_deadline {
-            log(&format!("teardown: {} process(es) survived SIGKILL: {left:?}", left.len()));
+            log(&format!("teardown: {} process(es) survived the hard kill: {left:?}", left.len()));
             return;
         }
-        // Re-SIGKILL anything new that surfaced (a freshly reparented grandchild).
         for &pid in &left {
-            signal(pid, kill_signal());
+            terminate(pid, true);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -280,36 +282,41 @@ pub fn reclaim_stale_mounts(dir: &Path) -> Vec<PathBuf> {
 
 // ---- process-tree primitives -------------------------------------------------
 
-#[cfg(unix)]
-fn term_signal() -> libc::c_int {
-    libc::SIGTERM
-}
-#[cfg(unix)]
-fn kill_signal() -> libc::c_int {
-    libc::SIGKILL
-}
-#[cfg(not(unix))]
-fn term_signal() -> i32 {
-    0
-}
-#[cfg(not(unix))]
-fn kill_signal() -> i32 {
-    0
-}
-
-/// Send `sig` to one pid. An already-exited pid just yields ESRCH — harmless.
-#[cfg(unix)]
-fn signal(pid: u32, sig: libc::c_int) {
-    // SAFETY: a plain kill(2) on a pid we launched (or its descendant).
-    unsafe {
-        libc::kill(pid as libc::pid_t, sig);
+/// Kill each root's process tree on Windows via `taskkill /T /F`, which terminates
+/// Terminate one pid: SIGTERM/SIGKILL on unix (a syscall — `hard` picks which),
+/// `Process::kill()` via sysinfo on Windows (always forceful — no signals there).
+/// An already-gone pid is a harmless no-op.
+fn terminate(pid: u32, hard: bool) {
+    // Never signal pid 0/1 or ourselves: `kill(0, …)` hits our whole process group
+    // and `kill(1, …)` targets init — both catastrophic footguns if a pid ever
+    // resolves wrong. The kill set already excludes self; this is belt-and-braces.
+    if pid <= 1 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: a plain kill(2) on a pid we launched (or its descendant).
+        let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
+        unsafe {
+            libc::kill(pid as libc::pid_t, sig);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = hard; // TerminateProcess is unconditional
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        let mut sys = System::new();
+        let p = Pid::from_u32(pid);
+        sys.refresh_processes(ProcessesToUpdate::Some(&[p]), true);
+        if let Some(proc_) = sys.process(p) {
+            proc_.kill();
+        }
     }
 }
-#[cfg(not(unix))]
-fn signal(_pid: u32, _sig: i32) {}
 
 /// Reap any of our children that have exited (incl. grandchildren reparented to
-/// us as the subreaper), so killed processes don't linger as zombies.
+/// us as the subreaper), so killed processes don't linger as zombies. Unix-only —
+/// Windows has no zombie-reaping step (terminated processes just disappear).
 #[cfg(unix)]
 fn reap_zombies() {
     loop {
@@ -325,27 +332,16 @@ fn reap_zombies() {
 #[cfg(not(unix))]
 fn reap_zombies() {}
 
-/// The full set of pids to signal for a set of `roots`: each root itself (unless
-/// it is THIS process — we never signal ourselves) plus the entire descendant
-/// subtree of every root. `spare` pids and everything below them are excluded
-/// (the live splash). Linux-only (reads /proc); empty elsewhere. Because we walk
-/// each tracked root's own subtree, a service that double-forked / `setsid`'d out
-/// of our subtree is still reached through its registered parent.
-#[cfg(target_os = "linux")]
+/// The full set of pids to terminate for a set of `roots`: each root itself
+/// (unless it is THIS process — we never kill ourselves) plus the entire
+/// descendant subtree of every root. `spare` pids and everything below them are
+/// excluded (the live splash). Reads the process tree via [`proc_table`]. Because
+/// we walk each tracked root's own subtree, a service that double-forked /
+/// `setsid`'d out of our subtree is still reached through its registered parent.
 fn kill_set(roots: &[u32], spare: &[u32]) -> Vec<u32> {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
     let me = std::process::id();
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    if let Ok(rd) = std::fs::read_dir("/proc") {
-        for e in rd.flatten() {
-            let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
-            };
-            if let Some(ppid) = read_ppid(pid) {
-                children.entry(ppid).or_default().push(pid);
-            }
-        }
-    }
+    let children = proc_table();
     // Every live pid, so a root that has already exited isn't reported as a target
     // (callers use an empty set to mean "the tree is gone").
     let alive: HashSet<u32> = children.values().flatten().copied().chain(children.keys().copied()).collect();
@@ -374,32 +370,42 @@ fn kill_set(roots: &[u32], spare: &[u32]) -> Vec<u32> {
     }
     seen.into_iter().collect()
 }
-#[cfg(not(target_os = "linux"))]
-fn kill_set(_roots: &[u32], _spare: &[u32]) -> Vec<u32> {
-    Vec::new()
+
+/// Parent → children map for every process, the basis for [`kill_set`]. Built via
+/// `sysinfo` so it's one cross-platform path (Linux/macOS/Windows) with no `ps`
+/// or `/proc` parsing of our own.
+fn proc_table() -> std::collections::HashMap<u32, Vec<u32>> {
+    use sysinfo::{ProcessesToUpdate, System};
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for (pid, proc_) in sys.processes() {
+        // Skip threads/tasks: on Linux sysinfo lists a process's threads with the
+        // process as their parent. Signalling a thread's TID delivers to the whole
+        // process — so a reap of OUR subtree would otherwise SIGTERM ourselves.
+        if proc_.thread_kind().is_some() {
+            continue;
+        }
+        if let Some(ppid) = proc_.parent() {
+            children.entry(ppid.as_u32()).or_default().push(pid.as_u32());
+        }
+    }
+    children
 }
 
-/// The parent pid from `/proc/<pid>/stat`. The comm field is `(…)`-wrapped and
-/// may itself contain spaces or parens, so split AFTER the last `)`: the fields
-/// past it are `state ppid …`.
-#[cfg(target_os = "linux")]
-fn read_ppid(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after = &stat[stat.rfind(')')? + 1..];
-    after.split_whitespace().nth(1)?.parse().ok()
-}
-
-#[cfg(all(test, target_os = "linux"))]
+// Reaper tests use real `sleep`/`sh` children — unix only (Windows would need a
+// different fixture). The reaper code itself is cross-platform via sysinfo.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    /// read_ppid survives a comm with spaces and parens (the classic /proc trap).
+    /// proc_table sees this very process (a sanity check on the sysinfo path).
     #[test]
-    fn read_ppid_handles_weird_comm() {
-        // We can't fabricate /proc, but our own ppid must parse.
+    fn proc_table_sees_self() {
         let me = std::process::id();
-        let mine = read_ppid(me);
-        assert!(mine.is_some(), "should read our own ppid from /proc");
+        let table = proc_table();
+        let known = table.contains_key(&me) || table.values().any(|kids| kids.contains(&me));
+        assert!(known, "our own pid should appear in the process table");
     }
 
     /// The reaper, end to end. Both halves live in ONE test on purpose: the reap

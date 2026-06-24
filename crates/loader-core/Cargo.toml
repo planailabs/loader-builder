@@ -20,7 +20,13 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 # Brand-parameterized lifecycle locales (the launcher isn't Dioxus, so fluent direct).
 fluent = "0.16"
 unic-langid = "0.9"
+# Teardown: cross-platform process enumeration (parent→child tree) + process kill,
+# so the reaper needs no `ps`/`taskkill` CLI. (Mount detach still shells to the
+# embedded squashfuse/unsquashfs + system fusermount/hdiutil — there is no crate
+# that FUSE-mounts a squashfs or attaches a dmg; those tools ARE the mechanism.)
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]
-# Teardown: process-tree reaping (kill/waitpid) + the child-subreaper prctl.
+# Graceful SIGTERM + SIGKILL, zombie reaping (waitpid), and the child-subreaper
+# prctl — syscalls, not CLI tools.
 libc = "0.2"
