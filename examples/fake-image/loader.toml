@@ -1,0 +1,120 @@
+# A self-contained FAKE product that exercises the loader's full make→image flow
+# with stub data — no downloads, no nix builds, just the devshell's mksquashfs +
+# mtools. Demonstrates: multiple components (a core one, a per-target one, a
+# feature-gated optional one), a packed-squashfs pool + manifest, and a real FAT32
+# image carrying extra files (models/ + data/). Drive it with `make image` inside
+# the loader devshell (`nix develop`).
+schema = 1
+
+[manifest]
+product = "fake-product"
+update_url = "http://localhost:9999/fake"
+
+[manifest.version]
+file = "app/package.json"
+pointer = "/version"
+
+# How `xtask gen-manifest` tags each drive file to a platform group.
+[manifest.classify]
+substring = [
+  ["linux-x64", ["linux"]],
+  ["fake-product.linux-x64", ["linux"]],
+]
+
+[targets]
+known = ["linux-x64"]
+select_env = "PLANAI_PLATFORMS"
+
+[layout]
+image_name = "fake-product.img"
+volume_label = "FAKE"
+# One launcher per target — the make-image step stages these at the drive root.
+[layout.launcher_artifact]
+linux-x64 = "fake-product.linux-x64"
+
+# Optional components are feature-gated. `extras` is OFF by default → it ships in
+# the manifest (the launcher can fetch it when enabled) but the image-prep step
+# would drop it from the burned image. `openwebui`-style core stays on.
+[[feature]]
+name = "core"
+default = true
+[[feature]]
+name = "extras"
+default = false
+
+# ── components ──────────────────────────────────────────────────────────────
+# All three pack a LOCAL source dir into a squashfs via the example's steps.sh
+# (a generic stand-in for the product-specific pack-component.sh). `make`/ninja
+# would run these `cmd`s; the example drives them through steps.sh directly.
+
+[[component]]
+name = "runtime"          # core, per-target (the app's python runtime, faked)
+per = "target"
+group = 1
+builder = "pack"
+cmd = "./steps.sh pack runtime"
+desc = "pack the runtime (core)"
+
+[[component]]
+name = "assets"           # core, shared across targets
+per = "shared"
+group = 1
+builder = "pack"
+cmd = "./steps.sh pack assets"
+desc = "pack the shared assets (core)"
+
+[[component]]
+name = "extras"           # optional, feature-gated
+feature = "extras"
+per = "shared"
+group = 1
+builder = "pack"
+cmd = "./steps.sh pack extras"
+desc = "pack the optional extras (feature=extras)"
+
+[bundle]
+cmd = "./steps.sh bundle"
+deps = ["components"]
+desc = "stage the per-target component pool + launcher"
+
+[[artifact]]
+name = "image"
+out = "dist/fake-product.img"
+cmd = "./steps.sh image"
+deps_bundles = true
+default = true
+desc = "assemble + pack the FAT32 image (components + models + data)"
+
+# ── make ────────────────────────────────────────────────────────────────────
+[make]
+xtask_cmd = "cargo run -q --manifest-path ../../crates/xtask/Cargo.toml --"
+default_goal = "image"
+guard_exclude = ["clean", "help"]
+
+[[make.target]]
+name = "components"
+help = "pack every component source into the squashfs pool"
+recipe = ["./steps.sh components"]
+
+[[make.target]]
+name = "bundle"
+help = "stage the per-target pool + launcher + manifest"
+deps = ["components"]
+recipe = ["./steps.sh bundle"]
+
+[[make.target]]
+name = "image"
+help = "assemble the drive-root (+ models/data) and pack the FAT32 image"
+deps = ["bundle"]
+recipe = ["./steps.sh image"]
+
+[[make.target]]
+name = "verify"
+help = "inspect the image + the packed components"
+deps = ["image"]
+recipe = ["./steps.sh verify"]
+
+[[make.target]]
+name = "clean"
+help = "remove the build output"
+recipe = ["rm -rf dist"]

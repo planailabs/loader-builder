@@ -20,9 +20,9 @@
           # RUNTIME (the bare cargo binary, not the steam-run/FHS path), so we put
           # them on LD_LIBRARY_PATH below. Linux-only.
           guiLibs = with pkgs; onLinux [
-            xorg.libX11
-            xorg.libXcursor
-            xorg.libXi
+            libx11
+            libxcursor
+            libxi
             libxrandr
             libxcb
             libxkbcommon
@@ -32,8 +32,10 @@
           ];
 
           # The mount/extract tools the loader drives (and the itest make-flow packs
-          # with): mksquashfs/unsquashfs, squashfuse, and bubblewrap for the FHS path.
-          mountTools = with pkgs; onLinux [ squashfsTools squashfuse bubblewrap ];
+          # with): mksquashfs/unsquashfs, squashfuse, bubblewrap for the FHS path,
+          # and mtools/dosfstools so the fake make-image example builds a real FAT32
+          # image (mkfs.vfat + mcopy) without a VM or sudo. jq for the manifest steps.
+          mountTools = with pkgs; onLinux [ squashfsTools squashfuse bubblewrap mtools dosfstools jq ];
         in
         {
           default = pkgs.mkShell {
@@ -56,12 +58,16 @@
 
             # So the cargo-built spinner finds X11/Wayland/GL without steam-run.
             LD_LIBRARY_PATH = lib.makeLibraryPath guiLibs;
+            # Mark us as inside the devshell, so the generated example Makefile's
+            # "run inside nix develop" guard passes.
+            PLANAI_DEVSHELL = "1";
 
             shellHook = ''
               echo "loader devshell ready."
               echo "  build:  cargo build -p loader-core -p loader-splash -p plan-ai-spinner"
               echo "  test:   cargo test --manifest-path crates/loader-itest/Cargo.toml"
               echo "          cargo test -p loader-manifest -p loader-engine"
+              echo "  demo:   ( cd examples/fake-image && make image )   # full fake make→image flow"
             '';
           };
         });

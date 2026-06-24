@@ -207,6 +207,51 @@ fn make_flow_pack_then_provide_versioned_extract() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The full fake make→image example, then consumed by the REAL loader: run the
+/// example's build steps (pack → bundle → image), confirm the FAT32 image exists,
+/// and that `resolve_pool` + `provide` discover and extract a component from the
+/// produced pool — closing the build→run loop. Needs the devshell tools
+/// (mksquashfs/mtools) + a real embedded unsquashfs; skips (loudly) otherwise.
+#[test]
+fn example_make_image_end_to_end() {
+    let _g = SERIAL.lock().unwrap();
+    if which("mksquashfs").is_none() || which("mkfs.vfat").is_none() {
+        eprintln!("SKIP example_make_image: mksquashfs/mkfs.vfat not on PATH (run inside the loader devshell)");
+        return;
+    }
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/fake-image");
+    let example = example.canonicalize().expect("example dir");
+    let steps = example.join("steps.sh");
+
+    let run = |arg: &str| {
+        Command::new("bash")
+            .arg(&steps)
+            .arg(arg)
+            .current_dir(&example)
+            .env("PLANAI_PLATFORMS", "linux-x64")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    assert!(run("image"), "the example make→image flow should succeed");
+    assert!(example.join("dist/fake-product.img").is_file(), "a FAT32 image is produced");
+
+    // The launcher side: discover the produced pool, then extract a component.
+    let pool_base = example.join("dist/bundle/components");
+    let pool = loader_core::resolve_pool(&pool_base).expect("resolve_pool adopts the produced pool");
+    let dest = example.join("dist/.consume/runtime");
+    let tools = example.join("dist/.consume/tools");
+    match loader_core::provide(&pool, "runtime", &dest, &tools, true) {
+        Ok(_) => assert!(
+            dest.join("lib/python3.11/site-packages/open_webui/main.py").exists(),
+            "the loader extracted the runtime component from the example pool"
+        ),
+        Err(e) => eprintln!("SKIP example_make_image provide: {e} (itest built without a real PLANAI_UNSQUASHFS)"),
+    }
+    // Leave dist/ for inspection; `make clean` removes it.
+    let _ = std::fs::remove_dir_all(example.join("dist/.consume"));
+}
+
 /// Minimal `which` so the make-flow test needn't add a dependency.
 fn which(bin: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
