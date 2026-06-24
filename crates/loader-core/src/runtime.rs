@@ -761,27 +761,8 @@ pub fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Unmount/detach the component mounts in order (lazy-detach on busy).
-pub fn teardown(mounts: &[Mount]) {
-    for m in mounts {
-        match m.kind {
-            MountKind::Fuse => {
-                let fm = find_fusermount().unwrap_or_else(|| "fusermount".into());
-                let ok = Command::new(&fm).arg("-u").arg(&m.dest).status().map(|s| s.success()).unwrap_or(false);
-                if !ok {
-                    let _ = Command::new(&fm).arg("-uz").arg(&m.dest).status();
-                }
-            }
-            MountKind::Dmg => {
-                let ok = Command::new("hdiutil").arg("detach").arg(&m.dest).status().map(|s| s.success()).unwrap_or(false);
-                if !ok {
-                    let _ = Command::new("hdiutil").arg("detach").arg("-force").arg(&m.dest).status();
-                }
-            }
-            MountKind::None => {}
-        }
-    }
-}
+// Component-mount teardown now lives in the `teardown` sidecar (per-mount state
+// machine + process-tree reap); see `crate::teardown::unmount_all`.
 
 #[cfg(test)]
 mod override_tests {

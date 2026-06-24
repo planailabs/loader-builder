@@ -17,8 +17,10 @@
 //!
 //! Host vs FHS child: on NixOS the host mounts the components, then runs the whole Stack
 //! inside the FHS sandbox as a child (Delegate); the child re-enters this same machine
-//! with `in_fhs = true` and walks ONLY Prepare → Stack → Teardown → Done. Drive-level
-//! work (provisioning, apply, flush, relaunch) is the host's; the child signals "apply
+//! with `in_fhs = true` and walks ONLY Prepare → Stack → Done. It does NOT tear down:
+//! it owns no mounts (the host mounted) and the host — a child subreaper — reaps the
+//! process tree the child leaves when its session ends. Drive-level work (provisioning,
+//! apply, flush, relaunch) and teardown are the host's; the child signals "apply
 //! requested" with the [`APPLY_REQUESTED_EXIT`] sentinel and the host applies afterwards.
 
 use std::ffi::OsString;
@@ -29,7 +31,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::{
     apply, cache_root, components_dir, kill_spinner, log, pool_drive_root, portable_root,
-    show_splash, teardown, update, Mount, SpinnerHandle, SplashOpts,
+    show_splash, update, Mount, SpinnerHandle, SplashOpts,
 };
 
 /// A shared handle to the session's foreground process (e.g. the webview). The UI's
@@ -196,6 +198,13 @@ impl Ctx {
 pub fn run(mut ctx: Ctx, mut project: Box<dyn Project>) -> ! {
     // Pin the cache dir name from the product before any cache_root() use below.
     crate::set_cache_dir_name(project.cache_dir_name());
+    // Become a child subreaper up front: services the FHS/bwrap child spawns and
+    // electron's helpers must reparent to US (not init) when their parent exits,
+    // so teardown's reaper can see + wait them. The FHS child doesn't tear down,
+    // so only the host that owns the mounts needs it.
+    if !ctx.in_fhs {
+        crate::teardown::become_subreaper();
+    }
     let mut phase = if ctx.in_fhs { Phase::Prepare } else { Phase::Provision };
     loop {
         log(&format!("lifecycle: {phase:?}"));
@@ -408,28 +417,33 @@ impl Ctx {
             bootstrap_update: self.bootstrap_update,
         };
         self.exit_code = project.run_session(&mut sctx);
-        Phase::Teardown
+        // The FHS child does no teardown: it owns no mounts (the host mounted) and
+        // the host, as the subreaper, reaps the process tree the child leaves. The
+        // child walks Stack → Done; only the host runs Teardown. (Per the module
+        // contract — see the header diagram.)
+        if self.in_fhs {
+            Phase::Done
+        } else {
+            Phase::Teardown
+        }
     }
 
-    /// Stop everything in dependency order: splash → the project's services (they run
-    /// from the mounted trees) → the component mounts. Then decide apply vs flush.
+    /// Host-only teardown — the FHS child never reaches here (Stack → Done). Drive
+    /// the `teardown` sidecar: StopSession (the project stops its services) → ReapTree
+    /// (kill + reap the whole process tree so nothing still holds a mount) → Unmount
+    /// (each mount through its own state machine, verified). Then decide apply vs flush.
     fn teardown(&mut self, project: &mut dyn Project) -> Phase {
         kill_spinner(&self.spinner);
         // Quitting splash — stopping services + unmounting components takes a moment;
-        // show feedback so the window/app closing doesn't look like a hang.
+        // show feedback so the window/app closing doesn't look like a hang. Its pid is
+        // spared from the reap so the reaper doesn't kill the splash we just opened.
+        let mut spare = Vec::new();
         if let Some(s) = show_splash(SplashOpts { text: &crate::i18n::t("quitting", project.brand()), progress: false, brand: project.brand() }) {
+            spare.extend(s.pid());
             *self.spinner.lock().unwrap() = Some(s);
         }
-        project.teardown_session();
-        teardown(&self.mounts);
+        crate::teardown::run(project, &self.mounts, &spare);
         kill_spinner(&self.spinner);
-        // The FHS child does no drive-level work (Apply/Flush/Relaunch are the host's,
-        // outside the sandbox): it goes straight to Done, which maps an apply request
-        // onto the sentinel exit. Per the module contract it walks Teardown → Done — it
-        // must not traverse Flush at all (else the log shows a flush in the child too).
-        if self.in_fhs {
-            return Phase::Done;
-        }
         if self.apply_requested.load(Ordering::SeqCst) {
             Phase::Apply
         } else {
@@ -510,23 +524,22 @@ impl Ctx {
 mod tests {
     use super::*;
 
-    /// teardown → next phase: the FHS child does no drive-level work and goes straight
-    /// to Done (never traversing Flush); only the HOST applies, and only on request.
+    /// stack → next phase: the FHS child skips Teardown entirely (Stack → Done); the
+    /// host goes Stack → Teardown.
     #[test]
-    fn host_applies_only_on_request_and_child_never_does() {
-        let case = |in_fhs: bool, requested: bool| {
-            if in_fhs {
-                Phase::Done
-            } else if requested {
-                Phase::Apply
-            } else {
-                Phase::Flush
-            }
-        };
-        assert_eq!(case(false, true), Phase::Apply);
-        assert_eq!(case(false, false), Phase::Flush);
-        assert_eq!(case(true, true), Phase::Done, "the FHS child does no drive work — straight to Done");
-        assert_eq!(case(true, false), Phase::Done);
+    fn fhs_child_skips_teardown_host_does_not() {
+        let after_stack = |in_fhs: bool| if in_fhs { Phase::Done } else { Phase::Teardown };
+        assert_eq!(after_stack(true), Phase::Done, "the child does no teardown — straight to Done");
+        assert_eq!(after_stack(false), Phase::Teardown, "the host tears down");
+    }
+
+    /// teardown → next phase is host-only (the child never reaches it): apply on
+    /// request, else flush.
+    #[test]
+    fn host_applies_only_on_request() {
+        let after_teardown = |requested: bool| if requested { Phase::Apply } else { Phase::Flush };
+        assert_eq!(after_teardown(true), Phase::Apply);
+        assert_eq!(after_teardown(false), Phase::Flush);
     }
 
     /// The sentinel must be distinguishable from a plain exit and stable.

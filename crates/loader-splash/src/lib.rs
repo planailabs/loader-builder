@@ -67,6 +67,15 @@ impl Splash {
             Splash::Notify => {}
         }
     }
+    /// The splash window's process id, when it is a subprocess (GUI/dialog
+    /// backend). Lets a teardown process-tree reaper spare the live "quitting"
+    /// splash — and its subtree — while it kills everything else.
+    pub fn pid(&self) -> Option<u32> {
+        match self {
+            Splash::Proc(child) => Some(child.id()),
+            _ => None,
+        }
+    }
 }
 
 fn write_proc_line(child: &mut std::process::Child, line: &str) {

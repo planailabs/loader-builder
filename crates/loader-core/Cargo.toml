@@ -20,3 +20,7 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 # Brand-parameterized lifecycle locales (the launcher isn't Dioxus, so fluent direct).
 fluent = "0.16"
 unic-langid = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+# Teardown: process-tree reaping (kill/waitpid) + the child-subreaper prctl.
+libc = "0.2"
