@@ -1,0 +1,18 @@
+[package]
+name = "loader-itest"
+version = "0.1.0"
+edition = "2021"
+description = "Integration-test harness for the loader: mock component/service binaries (predefined output + flag files) driven through the lifecycle's teardown / reaper / mount-state flows."
+publish = false
+
+[dependencies]
+loader-core = { path = "../loader-core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# A tiny mock service: writes a `.started` flag, optionally forks a grandchild,
+# handles SIGTERM by writing `.stopped` + exiting, else sleeps until reaped.
+[[bin]]
+name = "mock-service"
+path = "src/bin/mock_service.rs"

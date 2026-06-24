@@ -206,6 +206,7 @@ The engine deserializes it into `loader_engine::Config`. Sections:
 
 ```
 cargo test -p loader-manifest -p loader-engine   # schema/diff + graph soundness
+cargo test --manifest-path crates/loader-itest/Cargo.toml  # lifecycle teardown/reaper/mount flows via mock services (set PLANAI_UNSQUASHFS=$(which unsquashfs) for the pack→provide make-flow test)
 cargo build -p loader-core -p loader-splash -p xtask  # substrate + UI + tool (loader-core needs the blob env on linux)
 nix build .#xtask .#nixosFhs .#launcher-<t>      # the cut-over build path
 nix run .#xtask -- gen-ninja                     # the real graph (PLANAI_PLATFORMS=… to subset)
