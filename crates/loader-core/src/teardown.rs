@@ -49,30 +49,33 @@ pub fn run(project: &mut dyn Project, mounts: &[Mount], spare: &[u32]) {
     unmount_all(mounts); // Unmount — verified.
 }
 
-/// Reap from the process sidecar: SIGTERM each known root (precise + labelled),
-/// then drive the whole descendant tree (their children/grandchildren plus any
-/// orphans reparented to us as the subreaper) to dead. The registry is the
+/// Reap from the process sidecar. The roots are US (catches orphans reparented to
+/// the subreaper) plus every tracked process — and, crucially, the WHOLE SUBTREE
+/// of each tracked process, so a service that double-forked / `setsid`'d out of
+/// our own subtree is still killed via its registered parent. The registry is the
 /// authoritative starting set so teardown isn't blindly sweeping `/proc`.
 fn reap_tracked(grace: Duration, spare: &[u32]) {
-    let roots = crate::proc::snapshot();
-    for r in &roots {
-        if spare.contains(&r.pid) {
+    let me = std::process::id();
+    let tracked = crate::proc::snapshot();
+    let mut roots = vec![me];
+    for p in &tracked {
+        if spare.contains(&p.pid) {
             continue;
         }
-        log(&format!("teardown: stopping {} (pid {})", r.label, r.pid));
-        signal(r.pid, term_signal());
+        log(&format!("teardown: stopping {} (pid {}) and its subtree", p.label, p.pid));
+        roots.push(p.pid);
     }
-    reap_descendants(grace, spare);
-    for r in &roots {
-        crate::proc::untrack(r.pid);
+    reap_roots(&roots, grace, spare);
+    for p in &tracked {
+        crate::proc::untrack(p.pid);
     }
 }
 
 /// Make THIS process a child subreaper so orphaned grandchildren — the services
 /// the FHS/bwrap child spawned, electron's helper processes — reparent to us
-/// instead of init when their parent exits. Without it [`reap_descendants`]
-/// can neither see (they leave our /proc subtree) nor `waitpid` them. Idempotent;
-/// a no-op where the prctl isn't available (non-Linux, or an old kernel).
+/// instead of init when their parent exits. Without it the reaper can neither see
+/// (they leave our /proc subtree) nor `waitpid` them. Idempotent; a no-op where
+/// the prctl isn't available (non-Linux, or an old kernel).
 pub fn become_subreaper() {
     #[cfg(target_os = "linux")]
     unsafe {
@@ -82,40 +85,66 @@ pub fn become_subreaper() {
     }
 }
 
-/// SIGTERM → grace → SIGKILL the entire descendant tree of this process, then
-/// `waitpid`-reap the ones that reparented to us. The alive set is recomputed
-/// each pass so processes forked mid-shutdown are caught too. Subtrees rooted at
-/// a `spare` pid are skipped. Off Linux this is a no-op (we have no /proc tree to
-/// walk; those platforms rely on the graceful StopSession + a forced detach).
-pub fn reap_descendants(grace: Duration, spare: &[u32]) {
-    let me = std::process::id();
-    let initial = descendants(me, spare);
+/// SIGTERM → grace → SIGKILL every process in the kill set of `roots` (each
+/// non-self root plus the full descendant subtree of every root), then
+/// `waitpid`-reap the ones that reparented to us. The set is recomputed each pass
+/// so processes forked mid-shutdown are caught too; `spare` subtrees are skipped.
+/// Off Linux this is a no-op (no /proc tree to walk; those platforms rely on the
+/// graceful StopSession + a forced detach).
+pub fn reap_roots(roots: &[u32], grace: Duration, spare: &[u32]) {
+    let initial = kill_set(roots, spare);
     if initial.is_empty() {
         return;
     }
     log(&format!("teardown: stopping {} leftover process(es)", initial.len()));
 
-    // Phase 1 — polite SIGTERM to the whole tree; wait it out, reaping exits.
-    signal_tree(me, spare, term_signal());
+    // Phase 1 — polite SIGTERM to the whole set; wait it out, reaping exits.
+    for &pid in &initial {
+        signal(pid, term_signal());
+    }
     let deadline = Instant::now() + grace;
     while Instant::now() < deadline {
         reap_zombies();
-        if descendants(me, spare).is_empty() {
+        let alive = kill_set(roots, spare);
+        if alive.is_empty() {
             return;
         }
         // Re-sweep: a service may have forked a worker after the first signal.
-        signal_tree(me, spare, term_signal());
+        for &pid in &alive {
+            signal(pid, term_signal());
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    // Phase 2 — SIGKILL the survivors and reap them.
-    signal_tree(me, spare, kill_signal());
-    std::thread::sleep(Duration::from_millis(150));
-    reap_zombies();
-    let left = descendants(me, spare);
-    if !left.is_empty() {
-        log(&format!("teardown: {} process(es) survived SIGKILL: {left:?}", left.len()));
+    // Phase 2 — SIGKILL the survivors, then reap until the set clears. SIGKILLed
+    // processes linger as zombies (visible in /proc) until waited; grandchildren
+    // only become reapable once they reparent to us, so poll rather than reap once.
+    for &pid in &kill_set(roots, spare) {
+        signal(pid, kill_signal());
     }
+    let hard_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        reap_zombies();
+        let left = kill_set(roots, spare);
+        if left.is_empty() {
+            return;
+        }
+        if Instant::now() >= hard_deadline {
+            log(&format!("teardown: {} process(es) survived SIGKILL: {left:?}", left.len()));
+            return;
+        }
+        // Re-SIGKILL anything new that surfaced (a freshly reparented grandchild).
+        for &pid in &left {
+            signal(pid, kill_signal());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Reap the descendant tree of a single root (this process, by default). Thin
+/// wrapper over [`reap_roots`]; kept for callers/tests that reap one subtree.
+pub fn reap_descendants(grace: Duration, spare: &[u32]) {
+    reap_roots(&[std::process::id()], grace, spare);
 }
 
 /// Where one mount is in its teardown. Each component mount is an independent
@@ -253,16 +282,6 @@ fn signal(pid: u32, sig: libc::c_int) {
 #[cfg(not(unix))]
 fn signal(_pid: u32, _sig: i32) {}
 
-/// Send `sig` to every descendant of `root`, sparing the `spare` subtrees.
-#[cfg(unix)]
-fn signal_tree(root: u32, spare: &[u32], sig: libc::c_int) {
-    for pid in descendants(root, spare) {
-        signal(pid, sig);
-    }
-}
-#[cfg(not(unix))]
-fn signal_tree(_root: u32, _spare: &[u32], _sig: i32) {}
-
 /// Reap any of our children that have exited (incl. grandchildren reparented to
 /// us as the subreaper), so killed processes don't linger as zombies.
 #[cfg(unix)]
@@ -280,11 +299,16 @@ fn reap_zombies() {
 #[cfg(not(unix))]
 fn reap_zombies() {}
 
-/// Every transitive descendant pid of `root`, excluding the `spare` pids and
-/// everything below them. Linux-only (reads /proc); empty elsewhere.
+/// The full set of pids to signal for a set of `roots`: each root itself (unless
+/// it is THIS process — we never signal ourselves) plus the entire descendant
+/// subtree of every root. `spare` pids and everything below them are excluded
+/// (the live splash). Linux-only (reads /proc); empty elsewhere. Because we walk
+/// each tracked root's own subtree, a service that double-forked / `setsid`'d out
+/// of our subtree is still reached through its registered parent.
 #[cfg(target_os = "linux")]
-fn descendants(root: u32, spare: &[u32]) -> Vec<u32> {
-    use std::collections::HashMap;
+fn kill_set(roots: &[u32], spare: &[u32]) -> Vec<u32> {
+    use std::collections::{HashMap, HashSet};
+    let me = std::process::id();
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     if let Ok(rd) = std::fs::read_dir("/proc") {
         for e in rd.flatten() {
@@ -296,23 +320,36 @@ fn descendants(root: u32, spare: &[u32]) -> Vec<u32> {
             }
         }
     }
-    let mut out = Vec::new();
-    let mut stack = vec![root];
+    // Every live pid, so a root that has already exited isn't reported as a target
+    // (callers use an empty set to mean "the tree is gone").
+    let alive: HashSet<u32> = children.values().flatten().copied().chain(children.keys().copied()).collect();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut stack: Vec<u32> = Vec::new();
+    for &r in roots {
+        if spare.contains(&r) {
+            continue;
+        }
+        if r != me && alive.contains(&r) {
+            seen.insert(r); // kill the root itself (if still alive), but never us
+        }
+        stack.push(r); // expand its subtree either way
+    }
     while let Some(p) = stack.pop() {
         if let Some(kids) = children.get(&p) {
             for &k in kids {
-                if spare.contains(&k) {
-                    continue; // skip the splash window and its subtree
+                if spare.contains(&k) || k == me {
+                    continue; // skip the splash subtree and ourselves
                 }
-                out.push(k);
-                stack.push(k);
+                if seen.insert(k) {
+                    stack.push(k);
+                }
             }
         }
     }
-    out
+    seen.into_iter().collect()
 }
 #[cfg(not(target_os = "linux"))]
-fn descendants(_root: u32, _spare: &[u32]) -> Vec<u32> {
+fn kill_set(_roots: &[u32], _spare: &[u32]) -> Vec<u32> {
     Vec::new()
 }
 
@@ -339,21 +376,42 @@ mod tests {
         assert!(mine.is_some(), "should read our own ppid from /proc");
     }
 
-    /// A real reap: spawn `sleep`, confirm it shows up as a descendant, reap, and
-    /// confirm it's gone. Proves the /proc walk + signal + waitpid path end to end.
+    /// The reaper, end to end. Both halves live in ONE test on purpose: the reap
+    /// kills the whole self-subtree, so two such tests running in parallel (same
+    /// test process) would clobber each other's children. Proves: (a) a direct
+    /// child is seen, spared when excluded, and reaped; (b) a tracked root's whole
+    /// SUBTREE is reaped even via the root alone — the case the sidecar guarantees.
     #[test]
-    fn reaps_a_real_child_tree() {
+    fn reaps_self_subtree_and_tracked_root_subtree() {
         become_subreaper();
+        let me = std::process::id();
+
+        // (a) a direct child.
         let child = Command::new("sleep").arg("60").spawn().expect("spawn sleep");
         let pid = child.id();
         std::mem::forget(child); // let the reaper, not Drop, own its lifecycle
-        let me = std::process::id();
-        assert!(descendants(me, &[]).contains(&pid), "child must be a descendant");
-        // Spare it: it must survive when excluded.
-        reap_descendants(Duration::from_millis(300), &[pid]);
-        assert!(descendants(me, &[pid]).is_empty() || descendants(me, &[]).contains(&pid));
-        // Now reap for real.
-        reap_descendants(Duration::from_secs(2), &[]);
-        assert!(!descendants(me, &[]).contains(&pid), "child must be reaped");
+        assert!(kill_set(&[me], &[]).contains(&pid), "child must be in the kill set");
+        assert!(!kill_set(&[me], &[pid]).contains(&pid), "spared pid must be excluded");
+
+        // (b) a tracked root with its own subtree. A pipeline is never
+        // exec-optimized: sh stays as the parent of both stages.
+        let parent = Command::new("sh").args(["-c", "sleep 60 | cat"]).spawn().expect("spawn sh");
+        let ppid = parent.id();
+        std::mem::forget(parent);
+        let mut set = Vec::new();
+        for _ in 0..40 {
+            set = kill_set(&[ppid], &[]); // poll past the fork-timing race
+            if set.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(set.contains(&ppid), "the tracked root itself is in the kill set");
+        assert!(set.len() >= 2, "the root's child subtree is included too: {set:?}");
+
+        // Reap everything (self subtree covers the direct child AND the sh tree).
+        reap_descendants(Duration::from_secs(3), &[]);
+        assert!(!kill_set(&[me], &[]).contains(&pid), "direct child must be reaped");
+        assert!(kill_set(&[ppid], &[]).is_empty(), "the tracked root's subtree must be reaped");
     }
 }
