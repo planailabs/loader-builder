@@ -148,6 +148,25 @@ pub struct SplashOpts<'a> {
     pub brand: &'a str,
 }
 
+/// Severity of a [`show_message`] notice — the spinner draws its symbol + accent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SplashLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+impl SplashLevel {
+    /// The `--level` value the spinner binary expects.
+    fn flag(self) -> &'static str {
+        match self {
+            SplashLevel::Info => "info",
+            SplashLevel::Warning => "warning",
+            SplashLevel::Error => "error",
+        }
+    }
+}
+
 /// Is `bin` an executable on $PATH?
 #[cfg(target_os = "linux")]
 fn in_path(bin: &str) -> bool {
@@ -292,27 +311,33 @@ fn splash_renders_here(tools_dir: &Path) -> bool {
     })
 }
 
-/// Spawn the embedded splash window in the chosen mode.
-fn spawn_splash_window(opts: SplashOpts, tools_dir: &Path) -> Option<std::process::Child> {
+/// The one place the embedded spinner subprocess is launched. `configure` adds
+/// the mode flags + stdin wiring; the shared glue (materialize the binary, silence
+/// stdout, route stderr per `PLANAI_SPINNER_DEBUG`, spawn + log) lives here so
+/// every caller — splash, level message, future modes — reuses it.
+fn spawn_spinner(tools_dir: &Path, configure: impl FnOnce(&mut Command)) -> Option<std::process::Child> {
     use std::process::Stdio;
     let bin = materialize_spinner(tools_dir)?;
     let mut cmd = Command::new(&bin);
-    cmd.arg("--text").arg(opts.text);
-    if opts.progress {
-        cmd.arg("--progress").stdin(Stdio::piped());
-    } else {
-        cmd.arg("--watch-stdin").stdin(Stdio::piped());
-    }
+    configure(&mut cmd);
     cmd.stdout(Stdio::null());
-    if std::env::var_os("PLANAI_SPINNER_DEBUG").is_some() {
-        cmd.stderr(Stdio::inherit());
-    } else {
-        cmd.stderr(Stdio::null());
-    }
+    cmd.stderr(if std::env::var_os("PLANAI_SPINNER_DEBUG").is_some() { Stdio::inherit() } else { Stdio::null() });
     match cmd.spawn() {
         Ok(child) => Some(child),
-        Err(e) => { log(&format!("spinner: spawn {} failed: {e}", bin.display())); None }
+        Err(e) => {
+            log(&format!("spinner: spawn {} failed: {e}", bin.display()));
+            None
+        }
     }
+}
+
+/// Spawn the embedded splash window in the chosen mode (progress bar / spinner).
+fn spawn_splash_window(opts: SplashOpts, tools_dir: &Path) -> Option<std::process::Child> {
+    use std::process::Stdio;
+    spawn_spinner(tools_dir, |cmd| {
+        cmd.arg("--text").arg(opts.text).stdin(Stdio::piped());
+        cmd.arg(if opts.progress { "--progress" } else { "--watch-stdin" });
+    })
 }
 
 /// Show the splash — the one entry point every progress site uses. `tools_dir` is where
@@ -333,6 +358,36 @@ pub fn show_splash(opts: SplashOpts, tools_dir: &Path) -> Option<Splash> {
         }
     }
     Some(fallback_splash(opts))
+}
+
+/// Show a static level message — `info` / `warning` / `error` with its symbol —
+/// as the native spinner window (`--level`), falling back to a desktop
+/// notification where the window can't render. Returns a [`Splash`] handle so the
+/// caller closes it the same way as a splash (the window watches stdin and also
+/// dies when killed). `tools_dir` is the loader's `<cache>/root/tools`.
+pub fn show_message(level: SplashLevel, text: &str, title: &str, tools_dir: &Path) -> Option<Splash> {
+    if splash_renders_here(tools_dir) {
+        if let Some(child) = spawn_level_window(level, text, title, tools_dir) {
+            log(&format!("splash: {} message shown", level.flag()));
+            return Some(Splash::Proc(child));
+        }
+    }
+    // No window here — the message still has to reach the user.
+    notify(title, text);
+    log(&format!("splash: {} message via desktop notification (no window)", level.flag()));
+    Some(Splash::Notify)
+}
+
+/// Spawn the spinner in `--level` message mode (static badge + watched stdin).
+fn spawn_level_window(level: SplashLevel, text: &str, title: &str, tools_dir: &Path) -> Option<std::process::Child> {
+    use std::process::Stdio;
+    spawn_spinner(tools_dir, |cmd| {
+        cmd.arg("--level").arg(level.flag())
+            .arg("--text").arg(text)
+            .arg("--title").arg(title)
+            .arg("--watch-stdin") // stay up until the launcher closes us (or dies)
+            .stdin(Stdio::piped());
+    })
 }
 
 /// The non-GUI splash, tried in order, ALWAYS yielding something.

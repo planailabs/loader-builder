@@ -31,6 +31,7 @@
 //! host owns the mounts and, as the subreaper, owns the leftover process tree the
 //! bwrap child orphaned to it.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -250,6 +251,31 @@ fn force_unmount(m: &Mount) {
 
 fn status_ok(cmd: &mut Command) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Reclaim stale component mounts a crashed prior run left under `dir`, BEFORE we
+/// mount fresh over them. We hold the single-instance lock, so anything still
+/// mounted here is ours to detach. Returns the dests that could NOT be cleared
+/// (still a mountpoint after a forced/lazy detach) — a non-empty list means the
+/// caller should refuse to start rather than silently mount over a busy dest.
+pub fn reclaim_stale_mounts(dir: &Path) -> Vec<PathBuf> {
+    let mut stuck = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return stuck;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !is_mountpoint(&p) {
+            continue;
+        }
+        log(&format!("teardown: reclaiming stale mount {}", p.display()));
+        #[cfg(unix)]
+        crate::detach_stale_mount(&p);
+        if is_mountpoint(&p) {
+            stuck.push(p);
+        }
+    }
+    stuck
 }
 
 // ---- process-tree primitives -------------------------------------------------

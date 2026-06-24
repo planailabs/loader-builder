@@ -76,6 +76,42 @@ struct Args {
     /// Exits non-zero if the window/surface can't be created or never rendered.
     #[arg(long)]
     selftest: bool,
+    /// Message mode: show a static notice with a level symbol instead of the
+    /// animated spinner — `info` (ℹ), `warning` (⚠), or `error` (✕). The window
+    /// stays open until stdin EOF (the launcher closes it), same as the spinner.
+    #[arg(long, value_enum)]
+    level: Option<Level>,
+    /// Preview: cycle through every mode (spinner, progress, info, warning, error),
+    /// 5 seconds each, looping, until the window is closed. For eyeballing the look.
+    #[arg(long)]
+    show_all_modes: bool,
+}
+
+/// Severity of a `--level` message — picks the symbol + accent colour.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+impl Level {
+    /// The glyph drawn inside the badge disc.
+    fn glyph(self) -> &'static str {
+        match self {
+            Level::Info => "i",
+            Level::Warning => "!",
+            Level::Error => "×",
+        }
+    }
+    /// The badge accent colour (blue / amber / red).
+    fn accent(self) -> (u8, u8, u8) {
+        match self {
+            Level::Info => (66, 135, 245),
+            Level::Warning => (240, 170, 40),
+            Level::Error => (220, 70, 60),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -89,6 +125,10 @@ struct App {
     progress: bool,
     watch_stdin: bool,
     selftest: bool,
+    /// Some(level) → static message badge instead of the animated spinner.
+    level: Option<Level>,
+    /// Preview mode: cycle every mode 5s each (overrides progress/level per phase).
+    show_all_modes: bool,
     title: String,
     shared: Arc<Mutex<Shared>>,
     started: Instant,
@@ -128,6 +168,8 @@ fn main() -> std::process::ExitCode {
         progress: args.progress,
         watch_stdin: args.watch_stdin,
         selftest: args.selftest,
+        level: args.level,
+        show_all_modes: args.show_all_modes,
         title: args.title.clone(),
         shared,
         started: Instant::now(),
@@ -201,10 +243,21 @@ impl App {
             *px = CANVAS;
         }
         let mut fb = Frame { buf: &mut buf, w, h };
-        if self.progress {
-            draw_progress(&mut fb, &self.font, scale, frac);
+        // In preview mode the active mode + label come from the elapsed phase;
+        // otherwise from the flags. One place decides, so the draw arms stay shared.
+        let (mode, label) = if self.show_all_modes {
+            preview_mode(self.started.elapsed().as_secs_f32())
+        } else if let Some(level) = self.level {
+            (Mode::Level(level), label)
+        } else if self.progress {
+            (Mode::Progress(frac), label)
         } else {
-            draw_spinner(&mut fb, scale, self.started.elapsed().as_secs_f32());
+            (Mode::Spinner, label)
+        };
+        match mode {
+            Mode::Level(level) => draw_symbol(&mut fb, &self.font, scale, level),
+            Mode::Progress(f) => draw_progress(&mut fb, &self.font, scale, f),
+            Mode::Spinner => draw_spinner(&mut fb, scale, self.started.elapsed().as_secs_f32()),
         }
         if !label.is_empty() {
             // Word-wrap the label into the space under the spinner/bar (long
@@ -546,6 +599,42 @@ fn draw_spinner(fb: &mut Frame, scale: f32, t: f32) {
         let color = rgb(lerp(TRACK, BRAND, bright));
         fb.fill_line(cx + c * inner, cy + s * inner, cx + c * outer, cy + s * outer, thick, color);
     }
+}
+
+/// Which visual the window is drawing this frame. One enum so the render arms are
+/// shared between the flag-driven path and the `--show-all-modes` preview.
+enum Mode {
+    Spinner,
+    Progress(f32),
+    Level(Level),
+}
+
+/// The preview phase for `--show-all-modes`: five modes, 5 s each, looping.
+/// Returns the mode to draw and the label to show under it.
+fn preview_mode(secs: f32) -> (Mode, String) {
+    let phase = ((secs / 5.0) as u32) % 5;
+    let within = (secs % 5.0) / 5.0; // 0..1 within the phase — animates the bar
+    match phase {
+        0 => (Mode::Spinner, "Spinner — preparing…".into()),
+        1 => (Mode::Progress(within), "Progress — downloading…".into()),
+        2 => (Mode::Level(Level::Info), "Info — heads up".into()),
+        3 => (Mode::Level(Level::Warning), "Warning — check this".into()),
+        _ => (Mode::Level(Level::Error), "Error — something failed".into()),
+    }
+}
+
+/// Static level badge: a filled accent disc with a centred glyph (ℹ/⚠/✕ rendered
+/// as `i`/`!`/`×`) — the message-mode counterpart to the animated spinner.
+fn draw_symbol(fb: &mut Frame, font: &fontdue::Font, scale: f32, level: Level) {
+    let cx = fb.w as i32 / 2;
+    let cy = (fb.h as f32 * 0.40) as i32;
+    let r = (22.0 * scale).round() as i32;
+    fb.fill_disc(cx, cy, r, rgb(level.accent()));
+    // White glyph centred in the disc. Roughly centre it vertically by offsetting
+    // the text top half a cap-height above the disc centre.
+    let px = 30.0 * scale;
+    let top = cy - (px * 0.36) as i32;
+    draw_text_centered(fb, font, px, level.glyph(), top, (255, 255, 255));
 }
 
 /// Determinate progress bar: a track with a BRAND-filled portion + a percentage label.

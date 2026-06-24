@@ -347,6 +347,23 @@ impl Ctx {
         let dist = root.join("dist");
         let tools = root.join("tools");
         let _ = std::fs::create_dir_all(&dist);
+        // Reclaim any stale mounts a crashed prior run left under dist BEFORE we
+        // mount over them. We hold the single-instance lock, so these are ours.
+        // If a dest can't be cleared, refuse to start — silently mounting over a
+        // busy dest would shadow it and the new run would read the wrong tree.
+        let stuck = crate::teardown::reclaim_stale_mounts(&dist);
+        if !stuck.is_empty() {
+            log(&format!("refusing to start: {} stale mount(s) could not be cleared: {stuck:?}", stuck.len()));
+            kill_spinner(&self.spinner);
+            let msg = crate::i18n::t("stale-mounts", project.brand());
+            // Block on the message so the user sees it before we exit.
+            if let Some(s) = crate::show_message(crate::SplashLevel::Error, &msg, project.brand()) {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                s.close();
+            }
+            self.exit_code = 1;
+            return Phase::Done;
+        }
         let force_extract = std::env::var_os("PLANAI_FORCE_EXTRACT").is_some();
         if force_extract {
             log("PLANAI_FORCE_EXTRACT set — extracting components (no FUSE mount)");

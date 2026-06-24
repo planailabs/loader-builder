@@ -25,7 +25,7 @@ pub const BWRAP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bwrap"));
 // keep calling `notify` / `kill_spinner` / `Splash` / `SplashOpts` unqualified. The
 // `show_splash` entry point is wrapped below to inject the cache-derived tools dir and
 // the localized empty-text default.
-pub use loader_splash::{kill_spinner, notify, Splash, SplashOpts, SpinnerHandle, TermBar};
+pub use loader_splash::{kill_spinner, notify, Splash, SplashLevel, SplashOpts, SpinnerHandle, TermBar};
 
 pub struct Mount {
     pub dest: PathBuf,
@@ -52,6 +52,14 @@ pub fn show_splash(opts: SplashOpts) -> Option<Splash> {
         return loader_splash::show_splash(SplashOpts { text: &text, ..opts }, &tools);
     }
     loader_splash::show_splash(opts, &tools)
+}
+
+/// Show a level message (info / warning / error) with its symbol — the
+/// [`show_splash`] sibling for notices, injecting the cache-derived tools dir.
+/// `title` is the product brand (the window title + notification summary).
+pub fn show_message(level: SplashLevel, text: &str, title: &str) -> Option<Splash> {
+    let tools = cache_root().join("root").join("tools");
+    loader_splash::show_message(level, text, title, &tools)
 }
 
 /// Roots beside the launcher where the shared components/ pool lives.
