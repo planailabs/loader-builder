@@ -36,7 +36,7 @@ run_jobs() {
 }
 
 TARGET="${1:-$(host_target)}"
-VERSION="$(jq -r '.version' "$REPO_ROOT/app/package.json")"
+VERSION="$(app_version)"
 APP="$REPO_ROOT/app"
 COMP_SRC="$DIST_DIR/components"
 OUT="$DIST_DIR/bundle"

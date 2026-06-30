@@ -35,17 +35,29 @@ set -euo pipefail
 need nix
 
 OUT="$DIST_DIR/$(loader_cfg '.layout.image_name')"
+# Filesystem: fat32 (default; sudo-free, mtools) or exfat (large-file, kernel loop-mount).
+# FAT32 caps each file at 4 GiB — fine for split component groups, but a product that seeds
+# multi-GB model weights onto the image needs exfat. Default + per-project default come from
+# loader.toml [layout].image_fs; --fs overrides.
+IMAGE_FS="$(loader_opt '.layout.image_fs' 'fat32')"
+# Optional project hook to populate the drive-root with product scaffolding/assets before the
+# image is packed (e.g. a prepare-drive script). Run as `<cmd> --target <drive-root> --force`
+# AFTER the update manifest is generated, so its files ship on the image without being tracked
+# as updatable components. From loader.toml [layout].prepare_cmd; --prepare overrides.
+PREPARE_CMD="$(loader_opt '.layout.prepare_cmd' '')"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --size-mb) shift 2 ;;   # accepted + ignored (size derived in the derivation)
-    --label)   shift 2 ;;   # accepted + ignored (volume is PLANAI)
-    --fs)      shift 2 ;;   # accepted + ignored (FAT32 only)
+    --size-mb) shift 2 ;;   # accepted + ignored (size derived from the drive-root)
+    --label)   shift 2 ;;   # accepted + ignored (volume from loader.toml)
+    --fs)      IMAGE_FS="$2"; shift 2 ;;
+    --prepare) PREPARE_CMD="$2"; shift 2 ;;
     -*) die "unknown flag: $1" ;;
     *) OUT="$1"; shift ;;
   esac
 done
+case "$IMAGE_FS" in fat32|exfat) ;; *) die "--fs must be fat32 or exfat (got '$IMAGE_FS')" ;; esac
 
-VERSION="$(jq -r '.version' "$REPO_ROOT/app/package.json")"
+VERSION="$(app_version)"
 BUNDLE="$DIST_DIR/bundle"
 UPDATE_URL="${PLANAI_UPDATE_URL:-$(loader_cfg '.manifest.update_url')}"
 VOLUME="$(loader_cfg '.layout.volume_label')"
@@ -66,15 +78,18 @@ shopt -u nullglob
 POOL="$BUNDLE/components"; TOOLSDIR="$BUNDLE/tools"
 [ -d "$POOL" ] || die "no component groups at $POOL — run scripts/bundle.sh <target> first"
 
-# FAT32 4 GiB per-file guard — applies to launchers AND every component file.
-FOURGIB=$((4*1024*1024*1024 - 1))
-check_size() { local f; for f in "$@"; do [ -f "$f" ] || continue
-  local sz; sz=$(stat -c%s "$f")
-  [ "$sz" -le "$FOURGIB" ] || die "$(basename "$f") = $((sz/1024/1024))MB exceeds FAT32's 4 GiB/file limit"
-done; }
-check_size "${FILES[@]}"
-big="$(find "$POOL" -type f -size +"${FOURGIB}c" 2>/dev/null | head -1)"
-[ -z "$big" ] || die "$(basename "$big") = $(( $(stat -c%s "$big")/1024/1024 ))MB exceeds FAT32's 4 GiB/file limit"
+# FAT32 4 GiB per-file guard — applies to launchers AND every component file. exFAT has no
+# practical per-file limit, so the guard is skipped there (that is the reason to pick exfat).
+if [ "$IMAGE_FS" = fat32 ]; then
+  FOURGIB=$((4*1024*1024*1024 - 1))
+  check_size() { local f; for f in "$@"; do [ -f "$f" ] || continue
+    local sz; sz=$(stat -c%s "$f")
+    [ "$sz" -le "$FOURGIB" ] || die "$(basename "$f") = $((sz/1024/1024))MB exceeds FAT32's 4 GiB/file limit (use --fs exfat)"
+  done; }
+  check_size "${FILES[@]}"
+  big="$(find "$POOL" -type f -size +"${FOURGIB}c" 2>/dev/null | head -1)"
+  [ -z "$big" ] || die "$(basename "$big") = $(( $(stat -c%s "$big")/1024/1024 ))MB exceeds FAT32's 4 GiB/file limit (use --fs exfat)"
+fi
 
 MODELS="$REPO_ROOT/models"
 HAVE_MODELS=no; [ -d "$MODELS" ] && [ -n "$(ls -A "$MODELS" 2>/dev/null)" ] && HAVE_MODELS=yes
@@ -132,14 +147,27 @@ log "platforms.json -> drive root ($(jq -c .platforms "$DRIVE/platforms.json"))"
 # enables the feature. Also seeds the default feature set into platforms.json.
 ( cd "$REPO_ROOT" && nix run .#xtask -- image-prep "$DRIVE" )
 
-# --- stage 2: pack the FAT32 image directly, OUTSIDE the nix store -----------
+# project drive-population hook: lay out the product's drive scaffolding (and optionally seed
+# assets) into the drive-root so the burned image is a ready-to-run drive. Runs AFTER the
+# manifest so the scaffolding ships on the image without being tracked as updatable components.
+if [ -n "$PREPARE_CMD" ]; then
+  log "drive prepare hook: $PREPARE_CMD --target <drive-root> --force"
+  # shellcheck disable=SC2086  # PREPARE_CMD may carry flags (e.g. --with-assets); intentional split.
+  ( cd "$REPO_ROOT" && eval "$PREPARE_CMD" --target "$DRIVE" --force ) || die "drive prepare hook failed: $PREPARE_CMD"
+fi
+
+# --- stage 2: pack the image directly, OUTSIDE the nix store -----------------
 # Realise the pinned tools once (cached after the first build), then mkfs.vfat +
 # mcopy the on-disk drive-root straight into the image. No store-import → the big
 # drive-root never lands in /nix/store. Size = drive-root + 15% + 128M slack.
 mkdir -p "$(dirname "$OUT")"
-log "realising pinned FAT32 tools (.#usb-image-tools) …"
+log "realising pinned image tools (.#usb-image-tools) …"
 TOOLS="$(cd "$REPO_ROOT" && nix build --no-link --print-out-paths .#usb-image-tools)"
-[ -x "$TOOLS/bin/mkfs.vfat" ] && [ -x "$TOOLS/bin/mcopy" ] || die "usb-image-tools missing mkfs.vfat/mcopy"
+if [ "$IMAGE_FS" = fat32 ]; then
+  [ -x "$TOOLS/bin/mkfs.vfat" ] && [ -x "$TOOLS/bin/mcopy" ] || die "usb-image-tools missing mkfs.vfat/mcopy"
+else
+  [ -x "$TOOLS/bin/mkfs.exfat" ] || die "usb-image-tools missing mkfs.exfat (add pkgs.exfatprogs)"
+fi
 
 # Windows components ship as .zip in the update tarball, but the burned image carries
 # them UNPACKED. The manifest (update.json) was generated above WITH the zip entries
@@ -160,13 +188,34 @@ shopt -u globstar nullglob
 
 bytes=$(du -sb "$DRIVE" | cut -f1)
 mb=$(( bytes / 1048576 * 115 / 100 + 128 ))
-log "FAT32 image: ${mb}MB from drive-root $(du -sh "$DRIVE" | cut -f1) -> $OUT"
+log "$IMAGE_FS image: ${mb}MB from drive-root $(du -sh "$DRIVE" | cut -f1) -> $OUT"
 rm -f "$OUT"
 "$TOOLS/bin/truncate" -s "${mb}M" "$OUT"
-"$TOOLS/bin/mkfs.vfat" -F 32 -n "$VOLUME" "$OUT" >/dev/null
-# Copy the drive-root CONTENTS (not the dir) to the image root. `*` skips dotfiles —
-# the drive-root has none. mcopy -s recurses incl. empty dirs.
-"$TOOLS/bin/mcopy" -i "$OUT" -s -Q -b "$DRIVE"/* ::/
-"$TOOLS/bin/mmd" -i "$OUT" ::/data 2>/dev/null || true
-echo "contents:"; "$TOOLS/bin/mdir" -i "$OUT" :: 2>/dev/null | sed 's/^/    /' || true
+
+if [ "$IMAGE_FS" = fat32 ]; then
+  "$TOOLS/bin/mkfs.vfat" -F 32 -n "$VOLUME" "$OUT" >/dev/null
+  # Copy the drive-root CONTENTS (not the dir) to the image root. `*` skips dotfiles —
+  # the drive-root has none. mcopy -s recurses incl. empty dirs. No sudo, no mount.
+  "$TOOLS/bin/mcopy" -i "$OUT" -s -Q -b "$DRIVE"/* ::/
+  "$TOOLS/bin/mmd" -i "$OUT" ::/data 2>/dev/null || true
+  echo "contents:"; "$TOOLS/bin/mdir" -i "$OUT" :: 2>/dev/null | sed 's/^/    /' || true
+else
+  # exFAT has no userspace mcopy equivalent (relan's fuse driver forces allow_other, which
+  # needs root-level /etc/fuse.conf), so populate via a kernel loop-mount. This is the one
+  # step that needs privilege; the rest of the build stays sudo-free. SUDO is empty when
+  # already root.
+  SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"
+  command -v mount >/dev/null 2>&1 || die "exfat image needs 'mount' (kernel loop-mount)"
+  "$TOOLS/bin/mkfs.exfat" -L "$VOLUME" "$OUT" >/dev/null
+  MNT="$(mktemp -d)"
+  cleanup_mnt() { $SUDO umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true; }
+  trap 'cleanup_mnt; rm -rf "$DRIVE"' EXIT
+  $SUDO mount -o "loop,uid=$(id -u),gid=$(id -g)" "$OUT" "$MNT" \
+    || die "exfat loop-mount failed (need sudo or kernel exfat support)"
+  cp -a "$DRIVE"/. "$MNT"/
+  mkdir -p "$MNT/data"
+  sync
+  echo "contents:"; ls -1 "$MNT" | sed 's/^/    /'
+  cleanup_mnt; trap 'rm -rf "$DRIVE"' EXIT
+fi
 log "done — burn with:  sudo dd if=$OUT of=/dev/sdX bs=4M status=progress conv=fsync"

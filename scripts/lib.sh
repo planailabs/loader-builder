@@ -58,6 +58,22 @@ loader_toml_json() {
 }
 # loader_cfg <jq-filter> -> value from loader.toml (e.g. '.layout.image_name')
 loader_cfg() { need jq; loader_toml_json | jq -er "$1" || die "loader.toml: missing $1"; }
+# loader_opt <jq-filter> <default> -> value from loader.toml, or <default> if absent/null.
+loader_opt() { need jq; loader_toml_json | jq -r "$1 // \"$2\""; }
+
+# app_version -> the product version string, from loader.toml [manifest.version] (the same
+# `file` + JSON `pointer` xtask uses for the update manifest). Defaults to app/package.json
+# /version, so a product whose app IS the repo root points `file` at "package.json". One
+# source of truth across bundle.sh / make-usb-image.sh / make-update-tarball.sh.
+app_version() {
+  need jq
+  local file ptr jqf
+  file="$(loader_opt '.manifest.version.file' 'app/package.json')"
+  ptr="$(loader_opt '.manifest.version.pointer' '/version')"
+  [ -f "$REPO_ROOT/$file" ] || die "version file not found: $REPO_ROOT/$file (loader.toml [manifest.version].file)"
+  jqf=".${ptr#/}"; jqf="${jqf//\//.}"          # JSON Pointer /a/b -> jq .a.b
+  jq -er "$jqf" "$REPO_ROOT/$file"
+}
 
 # --- usb.lock accessors -----------------------------------------------------
 # lock <jq-filter> -> value from usb.lock
