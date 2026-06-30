@@ -13,6 +13,7 @@ let
   dev = import ./devshell.nix { inherit pkgs lib; };
   toolchains = import ./toolchains.nix { inherit pkgs; };
   macosx-sdk = import ./macosx-sdk.nix { inherit nixpkgs; };
+  msvcRuntime = import ./msvc-runtime.nix { inherit pkgs; };
   # The zig duplicate-dylib fixup (repoints libobjc so dyld doesn't SIGABRT the binary
   # before main()), used by every macOS cross build (spinner/launcher/usbd). Owned here.
   machoDedupe = ../../scripts/macho-dedupe-dylibs.py;
@@ -39,16 +40,10 @@ packers // dev // toolchains // {
   libdmg-hfsplus = import ./libdmg-hfsplus.nix { inherit pkgs; };
   # Pinned userspace FAT32 tooling (mtools/dosfstools/…) for make-usb-image.sh.
   usb-image-tools = import ./usb-image-tools.nix { inherit pkgs; };
-  # MSVC C++ redistributable DLLs (vcruntime140*.dll, …), shipped beside msvc-linked
-  # binaries (llmfit.exe) so they find VCRUNTIME140.dll without the VC++ redist.
-  msvcDlls = (import ./msvc-runtime.nix { inherit pkgs; }).dlls;
-  # Static squashfs tools (musl → run on ANY linux incl. NixOS) the loader bundles
-  # into linux/nixos artifacts to mount components in place (squashfuse_ll) and extract
-  # as a fallback (unsquashfs).
-  linuxMountTools = pkgs.runCommand "loader-linux-mount-tools" { } ''
-    mkdir -p "$out/bin"
-    cp ${pkgs.pkgsStatic.squashfuse}/bin/squashfuse_ll "$out/bin/squashfuse_ll"
-    cp ${pkgs.pkgsStatic.squashfsTools}/bin/unsquashfs  "$out/bin/unsquashfs"
-    chmod +x "$out/bin/"*
-  '';
+  # MSVC C++ redistributable runtime (the pip wheel + the extracted DLLs). `.dlls` ship
+  # beside msvc-linked binaries (llmfit.exe) so they find VCRUNTIME140.dll without the
+  # VC++ redist; `.wheel` is unzipped into the windows python runtime (torch needs
+  # MSVCP140*.dll). Exposed whole so consumers don't reach into the file directly.
+  inherit msvcRuntime;
+  msvcDlls = msvcRuntime.dlls;
 }
