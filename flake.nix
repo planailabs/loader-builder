@@ -10,6 +10,15 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
+      # The loader nix library, as a function a consumer applies with its OWN pinned
+      # pkgs + nixpkgs (the lib is system-agnostic — the consumer picks the system):
+      #   loaderLib = inputs.loader.loaderLib { inherit pkgs; nixpkgs = inputs.nixpkgs; };
+      #   loaderLib.xtask / .mkSpinner / .libdmg-hfsplus / .usb-image-tools / .macosx-sdk
+      #   / .mkNixosFhs / .mkSqfs / .mkDmg / .readStores …
+      # Builders that slice loader source (xtask, mkSpinner) reference the loader's OWN
+      # tree (this flake), so their relative paths resolve here regardless of consumer.
+      loaderLib = import ./nix/loader;
+
       devShells = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
