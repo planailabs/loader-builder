@@ -74,6 +74,19 @@ app_root() {
   printf '%s' "$_LOADER_APP_ROOT"
 }
 
+# flakeref -> a `git+file://` flakeref for the loader flake that is correct even when the
+# loader lives in a SUBDIRECTORY of the project's git repo. nix/builds.nix reads this
+# (PLANAI_FLAKEREF) so its getFlake fetches the right git tree: `git+file://<root>?dir=<sub>`
+# for a subdir loader, or `git+file://<root>` when the loader IS the repo root. Falls back to
+# REPO_ROOT if it is not inside a git repo.
+flakeref() {
+  local top rel
+  top="$(git -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" || { printf 'git+file://%s' "$REPO_ROOT"; return; }
+  rel="$(realpath --relative-to="$top" "$REPO_ROOT")"
+  if [ "$rel" = "." ]; then printf 'git+file://%s' "$top"
+  else printf 'git+file://%s?dir=%s' "$top" "$rel"; fi
+}
+
 # app_version -> the product version string, from loader.toml [manifest.version] (the same
 # `file` + JSON `pointer` xtask uses for the update manifest). `file` resolves under app_root;
 # defaults to app/package.json /version, so a product whose app IS the loader root points

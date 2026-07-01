@@ -18,6 +18,8 @@ OUT="${4:?usage: import-build-component.sh <store-name> <src-dir> <nix-attr> <ou
 [ -d "$SRC" ] || die "not a directory: $SRC"
 
 "$SCRIPT_DIR/store-import.sh" "$NAME" "$SRC"
+# Tell nix/builds.nix which flake tree to getFlake — correct even for a subdir loader.
+export PLANAI_FLAKEREF="$(flakeref)"
 P="$(cd "$REPO_ROOT" && nix-build --impure nix/builds.nix -A "$ATTR" --no-out-link)"
 mkdir -p "$(dirname "$OUT")"
 # copy the real file/dir out of the read-only store so bundle/image can read it.
