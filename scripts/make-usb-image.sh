@@ -91,7 +91,9 @@ if [ "$IMAGE_FS" = fat32 ]; then
   [ -z "$big" ] || die "$(basename "$big") = $(( $(stat -c%s "$big")/1024/1024 ))MB exceeds FAT32's 4 GiB/file limit (use --fs exfat)"
 fi
 
-MODELS="$REPO_ROOT/models"
+# Models are seeded from the PROJECT (app_root), under [layout].models_dir. With app_root="."
+# (the default) this is $REPO_ROOT/models as before; a subdirectory loader reaches ../models.
+MODELS="$(app_root)/$(loader_opt '.layout.models_dir' 'models')"
 HAVE_MODELS=no; [ -d "$MODELS" ] && [ -n "$(ls -A "$MODELS" 2>/dev/null)" ] && HAVE_MODELS=yes
 
 # --- stage 1: assemble the drive-root (real on-disk layout) -----------------
@@ -151,9 +153,11 @@ log "platforms.json -> drive root ($(jq -c .platforms "$DRIVE/platforms.json"))"
 # assets) into the drive-root so the burned image is a ready-to-run drive. Runs AFTER the
 # manifest so the scaffolding ships on the image without being tracked as updatable components.
 if [ -n "$PREPARE_CMD" ]; then
-  log "drive prepare hook: $PREPARE_CMD --target <drive-root> --force"
+  log "drive prepare hook: (cd app_root) $PREPARE_CMD --target <drive-root> --force"
+  # Runs from the PROJECT root (app_root), so a project's own prepare script + its data
+  # (model-manifests, docs, skills) resolve relative to the project, not the loader dir.
   # shellcheck disable=SC2086  # PREPARE_CMD may carry flags (e.g. --with-assets); intentional split.
-  ( cd "$REPO_ROOT" && eval "$PREPARE_CMD" --target "$DRIVE" --force ) || die "drive prepare hook failed: $PREPARE_CMD"
+  ( cd "$(app_root)" && eval "$PREPARE_CMD" --target "$DRIVE" --force ) || die "drive prepare hook failed: $PREPARE_CMD"
 fi
 
 # --- stage 2: pack the image directly, OUTSIDE the nix store -----------------

@@ -61,18 +61,33 @@ loader_cfg() { need jq; loader_toml_json | jq -er "$1" || die "loader.toml: miss
 # loader_opt <jq-filter> <default> -> value from loader.toml, or <default> if absent/null.
 loader_opt() { need jq; loader_toml_json | jq -r "$1 // \"$2\""; }
 
+# app_root -> absolute path of the packaged PROJECT's root. It is loader.toml
+# [layout].app_root (default ".") resolved against REPO_ROOT (the loader root, where flake.nix
+# + dist/ live). Default "." keeps the project AT the loader root; a loader that lives in a
+# <project>/loader/ subdirectory sets app_root = ".." so the impure scripts (stage-app, bundle,
+# the drive-prepare hook, app_version, model seeding) reach the project one level up. Memoised.
+app_root() {
+  [ -n "${_LOADER_APP_ROOT:-}" ] && { printf '%s' "$_LOADER_APP_ROOT"; return; }
+  local rel; rel="$(loader_opt '.layout.app_root' '.')"
+  _LOADER_APP_ROOT="$(cd "$REPO_ROOT" && cd "$rel" && pwd)" \
+    || die "app_root '$rel' (loader.toml [layout].app_root) not found under $REPO_ROOT"
+  printf '%s' "$_LOADER_APP_ROOT"
+}
+
 # app_version -> the product version string, from loader.toml [manifest.version] (the same
-# `file` + JSON `pointer` xtask uses for the update manifest). Defaults to app/package.json
-# /version, so a product whose app IS the repo root points `file` at "package.json". One
-# source of truth across bundle.sh / make-usb-image.sh / make-update-tarball.sh.
+# `file` + JSON `pointer` xtask uses for the update manifest). `file` resolves under app_root;
+# defaults to app/package.json /version, so a product whose app IS the loader root points
+# `file` at "package.json". One source of truth across bundle.sh / make-usb-image.sh /
+# make-update-tarball.sh.
 app_version() {
   need jq
-  local file ptr jqf
+  local file ptr jqf root
   file="$(loader_opt '.manifest.version.file' 'app/package.json')"
   ptr="$(loader_opt '.manifest.version.pointer' '/version')"
-  [ -f "$REPO_ROOT/$file" ] || die "version file not found: $REPO_ROOT/$file (loader.toml [manifest.version].file)"
+  root="$(app_root)"
+  [ -f "$root/$file" ] || die "version file not found: $root/$file (loader.toml [manifest.version].file, under app_root)"
   jqf=".${ptr#/}"; jqf="${jqf//\//.}"          # JSON Pointer /a/b -> jq .a.b
-  jq -er "$jqf" "$REPO_ROOT/$file"
+  jq -er "$jqf" "$root/$file"
 }
 
 # --- usb.lock accessors -----------------------------------------------------
