@@ -15,6 +15,22 @@ USB_LOCK="$REPO_ROOT/usb.lock"
 VENDOR_DIR="$REPO_ROOT/vendor"
 DIST_DIR="$REPO_ROOT/dist"
 
+# FLAKE_DIR is the directory holding the loader flake.nix. It is usually REPO_ROOT, but a
+# product may keep its flake at the git root while the loader packaging lives in a subdir
+# (REPO_ROOT). We therefore do NOT assume flake == REPO_ROOT: discover the nearest flake.nix
+# walking up from REPO_ROOT, with an explicit PLANAI_FLAKE_DIR override. flakeref (getFlake for
+# nix/builds.nix) and every `nix build/run "$FLAKE_DIR#<attr>"` below derive from this.
+_find_flake_dir() {
+  [ -n "${PLANAI_FLAKE_DIR:-}" ] && { printf '%s' "$PLANAI_FLAKE_DIR"; return; }
+  local d="$REPO_ROOT"
+  while [ "$d" != "/" ]; do
+    [ -f "$d/flake.nix" ] && { printf '%s' "$d"; return; }
+    d="$(dirname "$d")"
+  done
+  printf '%s' "$REPO_ROOT"
+}
+FLAKE_DIR="$(_find_flake_dir)"
+
 # --- logging ----------------------------------------------------------------
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
@@ -52,7 +68,7 @@ loader_toml_json() {
   [ -n "${_LOADER_TOML_JSON:-}" ] && { printf '%s' "$_LOADER_TOML_JSON"; return; }
   need nix
   [ -f "$REPO_ROOT/loader.toml" ] || die "loader.toml not found at $REPO_ROOT"
-  _LOADER_TOML_JSON="$( ( cd "$REPO_ROOT" && nix run ".#xtask" -- config-json ) )" \
+  _LOADER_TOML_JSON="$( ( cd "$REPO_ROOT" && nix run "$FLAKE_DIR#xtask" -- config-json ) )" \
     || die "failed to parse loader.toml (xtask config-json)"
   printf '%s' "$_LOADER_TOML_JSON"
 }
@@ -75,14 +91,15 @@ app_root() {
 }
 
 # flakeref -> a `git+file://` flakeref for the loader flake that is correct even when the
-# loader lives in a SUBDIRECTORY of the project's git repo. nix/builds.nix reads this
+# flake lives in a SUBDIRECTORY of the project's git repo. nix/builds.nix reads this
 # (PLANAI_FLAKEREF) so its getFlake fetches the right git tree: `git+file://<root>?dir=<sub>`
-# for a subdir loader, or `git+file://<root>` when the loader IS the repo root. Falls back to
-# REPO_ROOT if it is not inside a git repo.
+# for a subdir flake, or `git+file://<root>` when the flake IS the repo root. Keyed off
+# FLAKE_DIR (where flake.nix actually lives), not REPO_ROOT. Falls back to FLAKE_DIR if it is
+# not inside a git repo.
 flakeref() {
   local top rel
-  top="$(git -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" || { printf 'git+file://%s' "$REPO_ROOT"; return; }
-  rel="$(realpath --relative-to="$top" "$REPO_ROOT")"
+  top="$(git -C "$FLAKE_DIR" rev-parse --show-toplevel 2>/dev/null)" || { printf 'git+file://%s' "$FLAKE_DIR"; return; }
+  rel="$(realpath --relative-to="$top" "$FLAKE_DIR")"
   if [ "$rel" = "." ]; then printf 'git+file://%s' "$top"
   else printf 'git+file://%s?dir=%s' "$top" "$rel"; fi
 }
@@ -261,7 +278,7 @@ pack_dmg() {  # <srcdir> <out.dmg> [volume-label]
     warn "cp into dmg failed: $(basename "$img")"; sudo umount "$mnt" 2>/dev/null || true; rmdir "$mnt" 2>/dev/null || true; rm -f "$raw"; return 1; fi
   sync; sudo umount "$mnt"; rmdir "$mnt" 2>/dev/null || true
   rm -f "$img"
-  local DMGTOOL; DMGTOOL="$(cd "$REPO_ROOT" && nix build .#libdmg-hfsplus --no-link --print-out-paths 2>/dev/null)/bin/dmg"
+  local DMGTOOL; DMGTOOL="$(cd "$REPO_ROOT" && nix build "$FLAKE_DIR#libdmg-hfsplus" --no-link --print-out-paths 2>/dev/null)/bin/dmg"
   if [ -x "$DMGTOOL" ] && "$DMGTOOL" dmg "$raw" "$img" >/dev/null 2>&1; then
     rm -f "$raw"; return 0
   fi

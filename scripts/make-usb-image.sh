@@ -126,7 +126,7 @@ cp -al "$POOL" "$DRIVE/components" 2>/dev/null || cp -a "$POOL" "$DRIVE/componen
 # contents — no electron *-unpacked dirs, unlike $BUNDLE). xtask shares the schema +
 # per-OS platform tagging with the launcher updater; models/data/update.json/
 # platforms.json are excluded by the manifest. Written into the drive-root.
-( cd "$REPO_ROOT" && nix run .#xtask -- gen-manifest "$DRIVE" \
+( cd "$REPO_ROOT" && nix run "$FLAKE_DIR#xtask" -- gen-manifest "$DRIVE" \
     --version "$VERSION" --commit "$COMMIT" --url "$UPDATE_URL" --built-at "$BUILT_AT" \
     --out "$DRIVE/update.json" )
 log "update.json -> drive root (url=$UPDATE_URL commit=${COMMIT:0:8})"
@@ -147,7 +147,7 @@ log "platforms.json -> drive root ($(jq -c .platforms "$DRIVE/platforms.json"))"
 # image-only: drop default-off feature components (hermes, …) — they stay in the
 # manifest + on the update server; the launcher downloads them when the user
 # enables the feature. Also seeds the default feature set into platforms.json.
-( cd "$REPO_ROOT" && nix run .#xtask -- image-prep "$DRIVE" )
+( cd "$REPO_ROOT" && nix run "$FLAKE_DIR#xtask" -- image-prep "$DRIVE" )
 
 # project drive-population hook: lay out the product's drive scaffolding (and optionally seed
 # assets) into the drive-root so the burned image is a ready-to-run drive. Runs AFTER the
@@ -166,7 +166,7 @@ fi
 # drive-root never lands in /nix/store. Size = drive-root + 15% + 128M slack.
 mkdir -p "$(dirname "$OUT")"
 log "realising pinned image tools (.#usb-image-tools) …"
-TOOLS="$(cd "$REPO_ROOT" && nix build --no-link --print-out-paths .#usb-image-tools)"
+TOOLS="$(cd "$REPO_ROOT" && nix build --no-link --print-out-paths "$FLAKE_DIR#usb-image-tools")"
 if [ "$IMAGE_FS" = fat32 ]; then
   [ -x "$TOOLS/bin/mkfs.vfat" ] && [ -x "$TOOLS/bin/mcopy" ] || die "usb-image-tools missing mkfs.vfat/mcopy"
 else

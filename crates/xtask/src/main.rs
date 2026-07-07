@@ -171,6 +171,28 @@ fn load_cfg() -> Result<(Config, PathBuf)> {
     Ok((cfg, root))
 }
 
+/// The flakeref for the loader flake, relative to REPO_ROOT (where make/ninja run). The flake
+/// is usually AT the root, but a product may keep it at the git root while the loader packaging
+/// lives in a subdir; we discover the nearest flake.nix walking up from `root`. PLANAI_FLAKE_DIR
+/// overrides. Emitted into build.ninja + Makefile, so a RELATIVE ref keeps those files portable
+/// ("." when the flake IS the root, ".." one level up, …).
+fn flake_ref(root: &Path) -> String {
+    if let Some(d) = std::env::var_os("PLANAI_FLAKE_DIR") {
+        return PathBuf::from(d).to_string_lossy().into_owned();
+    }
+    let mut dir = root.to_path_buf();
+    let mut up = 0usize;
+    loop {
+        if dir.join("flake.nix").is_file() {
+            return if up == 0 { ".".into() } else { vec![".."; up].join("/") };
+        }
+        if !dir.pop() {
+            return ".".into();
+        }
+        up += 1;
+    }
+}
+
 /// The loader scripts dir the emitted graph's `@loader/` tokens resolve to. Defaults
 /// to the vendored submodule path; overridable for the in-tree byte-parity check.
 fn loader_dir() -> String {
@@ -224,14 +246,14 @@ fn write_ninja() -> Result<()> {
     eprintln!("==> graph platforms: {} | ollama: {}", targets.join(" "), ollama.join(" "));
     let (srcs, tree) = loader_engine::fs_src_fns(root.clone());
     let f = loader_engine::SrcFns { srcs: &srcs, tree: &tree };
-    let ninja = loader_engine::render(&cfg, &targets, &loader_dir(), &f);
+    let ninja = loader_engine::render(&cfg, &targets, &loader_dir(), &f, &flake_ref(&root));
     std::fs::write(root.join("build.ninja"), ninja).context("writing build.ninja")?;
     Ok(())
 }
 
 fn gen_makefile() -> Result<()> {
     let (cfg, root) = load_cfg()?;
-    let mk = loader_engine::render_makefile(&cfg).map_err(|e| anyhow::anyhow!(e))?;
+    let mk = loader_engine::render_makefile(&cfg, &flake_ref(&root)).map_err(|e| anyhow::anyhow!(e))?;
     let out = root.join("Makefile");
     std::fs::write(&out, mk).with_context(|| format!("writing {}", out.display()))?;
     eprintln!("==> wrote {}", out.display());

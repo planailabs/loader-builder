@@ -230,8 +230,8 @@ clean_stale_outputs() {
 # AppImage, whose AppRun already IS this launcher). Prints the built binary path.
 nix_launcher() {  # <flake-attr> <binary-name>
   local attr="$1" bin="$2" out
-  out="$(cd "$REPO_ROOT" && nix build ".#$attr" --no-link --print-out-paths)" \
-    || die "launcher build failed: .#$attr"
+  out="$(cd "$REPO_ROOT" && nix build "$FLAKE_DIR#$attr" --no-link --print-out-paths)" \
+    || die "launcher build failed: $FLAKE_DIR#$attr"
   [ -f "$out/$bin" ] || die "launcher $bin missing in $out"
   echo "$out/$bin"
 }
@@ -248,7 +248,7 @@ copy_llmfit_into() {  # <pool-dir>
     mac-*)           attr=llmfit-mac-arm64;   name=llmfit-darwin ;;
     *) return 0 ;;
   esac
-  out="$(cd "$REPO_ROOT" && nix build ".#$attr" --no-link --print-out-paths 2>/dev/null || true)"
+  out="$(cd "$REPO_ROOT" && nix build "$FLAKE_DIR#$attr" --no-link --print-out-paths 2>/dev/null || true)"
   [ -n "$out" ] || { warn "llmfit build failed for $TARGET — model browser disabled"; return 0; }
   bin="$(find "$out" -maxdepth 1 -type f | head -1)"
   [ -n "$bin" ] || { warn "no llmfit binary in $out"; return 0; }
@@ -265,7 +265,7 @@ copy_llmfit_into() {  # <pool-dir>
 # target machine). Separate nix target from llmfit — the pin lives in nix/msvc-runtime.nix.
 copy_msvc_dlls_into() {  # <pool-dir>
   local pool="$1" out
-  out="$(cd "$REPO_ROOT" && nix build ".#msvc-dlls-win-x64" --no-link --print-out-paths 2>/dev/null || true)"
+  out="$(cd "$REPO_ROOT" && nix build "$FLAKE_DIR#msvc-dlls-win-x64" --no-link --print-out-paths 2>/dev/null || true)"
   [ -n "$out" ] || { warn "msvc redist DLLs build failed — llmfit.exe may not start without VC++ redist"; return 0; }
   find "$out" -maxdepth 1 -type f -name '*.dll' -exec cp -f {} "$pool/" \;
   log "msvc redist -> components/ ($(find "$out" -maxdepth 1 -name '*.dll' | wc -l | tr -d ' ') DLLs)"
@@ -374,7 +374,7 @@ emit_nixos_fhs() {
     *) die "emit_nixos_fhs: unexpected target $TARGET" ;;
   esac
   command -v nix >/dev/null 2>&1 || { warn "no nix — skip NixOS FHS helper"; return 0; }
-  fhs="$(cd "$REPO_ROOT" && nix build ".#$fhs_attr" --no-link --print-out-paths 2>/dev/null || true)"
+  fhs="$(cd "$REPO_ROOT" && nix build "$FLAKE_DIR#$fhs_attr" --no-link --print-out-paths 2>/dev/null || true)"
   [ -n "$fhs" ] || { warn "$fhs_attr build failed — skip FHS helper"; return 0; }
   mkdir -p "$cdst"
   # The FHS closure as a squashfs (each store path at the squashfs root by hash-name).
