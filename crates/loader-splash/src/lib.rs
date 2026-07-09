@@ -32,7 +32,10 @@ fn log(msg: &str) {
 
 /// Best-effort cross-platform desktop notification (notify-rust).
 pub fn notify(title: &str, body: &str) {
-    let _ = notify_rust::Notification::new().summary(title).body(body).show();
+    let _ = notify_rust::Notification::new()
+        .summary(title)
+        .body(body)
+        .show();
 }
 
 /// A running splash — the single shared progress abstraction for GUI + terminal.
@@ -96,7 +99,11 @@ pub struct TermBar {
 impl TermBar {
     const WIDTH: usize = 24;
     fn new(label: String, progress: bool) -> Self {
-        let bar = TermBar { label, progress, pct: 0 };
+        let bar = TermBar {
+            label,
+            progress,
+            pct: 0,
+        };
         bar.draw();
         bar
     }
@@ -178,7 +185,11 @@ fn spawn_system_progress_dialog(opts: SplashOpts) -> Option<std::process::Child>
     use std::io::IsTerminal;
     use std::process::Stdio;
     let title = opts.brand;
-    let text = if opts.text.is_empty() { DEFAULT_TEXT.to_string() } else { opts.text.to_string() };
+    let text = if opts.text.is_empty() {
+        DEFAULT_TEXT.to_string()
+    } else {
+        opts.text.to_string()
+    };
     let have_display = ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()
         .any(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false));
@@ -238,17 +249,30 @@ fn spawn_system_progress_dialog(opts: SplashOpts) -> Option<std::process::Child>
 /// which owns the cache root).
 fn materialize_spinner(tools_dir: &Path) -> Option<PathBuf> {
     let _ = fs::create_dir_all(tools_dir);
-    let name = if cfg!(target_os = "windows") { "plan-ai-spinner.exe" } else { "plan-ai-spinner" };
+    let name = if cfg!(target_os = "windows") {
+        "plan-ai-spinner.exe"
+    } else {
+        "plan-ai-spinner"
+    };
     let bin = tools_dir.join(name);
     let written = if !SPINNER_BIN.is_empty() {
         match fs::write(&bin, SPINNER_BIN) {
             Ok(()) => true,
-            Err(e) => { log(&format!("spinner: write {} failed: {e}", bin.display())); false }
+            Err(e) => {
+                log(&format!("spinner: write {} failed: {e}", bin.display()));
+                false
+            }
         }
-    } else if let Some(dev) = std::env::var_os("PLANAI_SPINNER").map(PathBuf::from).filter(|p| p.exists()) {
+    } else if let Some(dev) = std::env::var_os("PLANAI_SPINNER")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+    {
         match fs::copy(&dev, &bin) {
             Ok(_) => true,
-            Err(e) => { log(&format!("spinner: copy dev override failed: {e}")); false }
+            Err(e) => {
+                log(&format!("spinner: copy dev override failed: {e}"));
+                false
+            }
         }
     } else {
         log("spinner: no embedded binary (built without PLANAI_SPINNER_BIN) and no PLANAI_SPINNER override");
@@ -315,13 +339,20 @@ fn splash_renders_here(tools_dir: &Path) -> bool {
 /// the mode flags + stdin wiring; the shared glue (materialize the binary, silence
 /// stdout, route stderr per `PLANAI_SPINNER_DEBUG`, spawn + log) lives here so
 /// every caller — splash, level message, future modes — reuses it.
-fn spawn_spinner(tools_dir: &Path, configure: impl FnOnce(&mut Command)) -> Option<std::process::Child> {
+fn spawn_spinner(
+    tools_dir: &Path,
+    configure: impl FnOnce(&mut Command),
+) -> Option<std::process::Child> {
     use std::process::Stdio;
     let bin = materialize_spinner(tools_dir)?;
     let mut cmd = Command::new(&bin);
     configure(&mut cmd);
     cmd.stdout(Stdio::null());
-    cmd.stderr(if std::env::var_os("PLANAI_SPINNER_DEBUG").is_some() { Stdio::inherit() } else { Stdio::null() });
+    cmd.stderr(if std::env::var_os("PLANAI_SPINNER_DEBUG").is_some() {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    });
     match cmd.spawn() {
         Ok(child) => Some(child),
         Err(e) => {
@@ -336,7 +367,11 @@ fn spawn_splash_window(opts: SplashOpts, tools_dir: &Path) -> Option<std::proces
     use std::process::Stdio;
     spawn_spinner(tools_dir, |cmd| {
         cmd.arg("--text").arg(opts.text).stdin(Stdio::piped());
-        cmd.arg(if opts.progress { "--progress" } else { "--watch-stdin" });
+        cmd.arg(if opts.progress {
+            "--progress"
+        } else {
+            "--watch-stdin"
+        });
     })
 }
 
@@ -365,7 +400,12 @@ pub fn show_splash(opts: SplashOpts, tools_dir: &Path) -> Option<Splash> {
 /// notification where the window can't render. Returns a [`Splash`] handle so the
 /// caller closes it the same way as a splash (the window watches stdin and also
 /// dies when killed). `tools_dir` is the loader's `<cache>/root/tools`.
-pub fn show_message(level: SplashLevel, text: &str, title: &str, tools_dir: &Path) -> Option<Splash> {
+pub fn show_message(
+    level: SplashLevel,
+    text: &str,
+    title: &str,
+    tools_dir: &Path,
+) -> Option<Splash> {
     if splash_renders_here(tools_dir) {
         if let Some(child) = spawn_level_window(level, text, title, tools_dir) {
             log(&format!("splash: {} message shown", level.flag()));
@@ -374,17 +414,28 @@ pub fn show_message(level: SplashLevel, text: &str, title: &str, tools_dir: &Pat
     }
     // No window here — the message still has to reach the user.
     notify(title, text);
-    log(&format!("splash: {} message via desktop notification (no window)", level.flag()));
+    log(&format!(
+        "splash: {} message via desktop notification (no window)",
+        level.flag()
+    ));
     Some(Splash::Notify)
 }
 
 /// Spawn the spinner in `--level` message mode (static badge + watched stdin).
-fn spawn_level_window(level: SplashLevel, text: &str, title: &str, tools_dir: &Path) -> Option<std::process::Child> {
+fn spawn_level_window(
+    level: SplashLevel,
+    text: &str,
+    title: &str,
+    tools_dir: &Path,
+) -> Option<std::process::Child> {
     use std::process::Stdio;
     spawn_spinner(tools_dir, |cmd| {
-        cmd.arg("--level").arg(level.flag())
-            .arg("--text").arg(text)
-            .arg("--title").arg(title)
+        cmd.arg("--level")
+            .arg(level.flag())
+            .arg("--text")
+            .arg(text)
+            .arg("--title")
+            .arg(title)
             .arg("--watch-stdin") // stay up until the launcher closes us (or dies)
             .stdin(Stdio::piped());
     })
@@ -399,7 +450,11 @@ fn fallback_splash(opts: SplashOpts) -> Splash {
     if let Some(s) = term_splash(opts) {
         return s;
     }
-    let text = if opts.text.is_empty() { DEFAULT_TEXT.to_string() } else { opts.text.to_string() };
+    let text = if opts.text.is_empty() {
+        DEFAULT_TEXT.to_string()
+    } else {
+        opts.text.to_string()
+    };
     notify(opts.brand, &text);
     log("splash: no GUI/dialog/tty available — showed a desktop notification");
     Splash::Notify
@@ -409,7 +464,10 @@ fn term_splash(opts: SplashOpts) -> Option<Splash> {
     use std::io::IsTerminal;
     if std::io::stderr().is_terminal() {
         log("splash: terminal progress line (no GUI/dialog available)");
-        return Some(Splash::Term(TermBar::new(opts.text.to_string(), opts.progress)));
+        return Some(Splash::Term(TermBar::new(
+            opts.text.to_string(),
+            opts.progress,
+        )));
     }
     None
 }

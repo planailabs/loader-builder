@@ -121,7 +121,10 @@ pub fn pool_needs_provision(comp_dir: Option<&PathBuf>) -> bool {
         Some(m) => {
             let sel = update::read_selection();
             let root = portable_root();
-            let missing = m.files.iter().any(|e| e.wanted_by(&sel) && !update::artifact_present(&root, e));
+            let missing = m
+                .files
+                .iter()
+                .any(|e| e.wanted_by(&sel) && !update::artifact_present(&root, e));
             if missing {
                 log("components missing on the drive — repairing from the update server");
             }
@@ -169,7 +172,13 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn new(exe: PathBuf, here: PathBuf, args: Vec<OsString>, env0: Vec<(OsString, OsString)>, instance_lock: Option<std::fs::File>) -> Self {
+    pub fn new(
+        exe: PathBuf,
+        here: PathBuf,
+        args: Vec<OsString>,
+        env0: Vec<(OsString, OsString)>,
+        instance_lock: Option<std::fs::File>,
+    ) -> Self {
         let comp_dir = components_dir(&here);
         Ctx {
             exe,
@@ -205,7 +214,11 @@ pub fn run(mut ctx: Ctx, mut project: Box<dyn Project>) -> ! {
     if !ctx.in_fhs {
         crate::teardown::become_subreaper();
     }
-    let mut phase = if ctx.in_fhs { Phase::Prepare } else { Phase::Provision };
+    let mut phase = if ctx.in_fhs {
+        Phase::Prepare
+    } else {
+        Phase::Provision
+    };
     loop {
         log(&format!("lifecycle: {phase:?}"));
         phase = match phase {
@@ -233,7 +246,11 @@ impl Ctx {
             log("no components on the drive — provisioning from the update server");
         }
         let brand = project.brand().to_string();
-        if let Some(s) = show_splash(SplashOpts { text: &crate::i18n::t("provisioning", &brand), progress: true, brand: &brand }) {
+        if let Some(s) = show_splash(SplashOpts {
+            text: &crate::i18n::t("provisioning", &brand),
+            progress: true,
+            brand: &brand,
+        }) {
             *self.spinner.lock().unwrap() = Some(s);
         }
         let prog_stop = Arc::new(AtomicBool::new(false));
@@ -267,7 +284,10 @@ impl Ctx {
                                     &[("done", st.done as i64), ("total", st.total as i64)],
                                 );
                                 if st.rate_bps > 0 {
-                                    text.push_str(&format!(" — {}/s", update::human_bytes(st.rate_bps)));
+                                    text.push_str(&format!(
+                                        " — {}/s",
+                                        update::human_bytes(st.rate_bps)
+                                    ));
                                 }
                                 splash.set_text(&text);
                             }
@@ -283,7 +303,11 @@ impl Ctx {
                 prog_stop.store(true, Ordering::Relaxed);
                 let _ = prog.join();
                 kill_spinner(&self.spinner); // close the download gauge before apply's own
-                apply::run(&self.updater, &crate::i18n::t("applying-update", &brand), &brand)
+                apply::run(
+                    &self.updater,
+                    &crate::i18n::t("applying-update", &brand),
+                    &brand,
+                )
             }
             Err(e) => {
                 prog_stop.store(true, Ordering::Relaxed);
@@ -320,7 +344,11 @@ impl Ctx {
         }
 
         // Splash ASAP — it covers the slow first-run mount/extract below.
-        if let Some(splash) = show_splash(SplashOpts { text: &crate::i18n::t("starting-preparing", project.brand()), progress: false, brand: project.brand() }) {
+        if let Some(splash) = show_splash(SplashOpts {
+            text: &crate::i18n::t("starting-preparing", project.brand()),
+            progress: false,
+            brand: project.brand(),
+        }) {
             *self.spinner.lock().unwrap() = Some(splash);
         }
 
@@ -342,7 +370,10 @@ impl Ctx {
             }
         }
         // Finish any update apply a prior run left mid-way (before mounting what it replaces).
-        apply::resume_if_interrupted(&crate::i18n::t("applying-update", project.brand()), project.brand());
+        apply::resume_if_interrupted(
+            &crate::i18n::t("applying-update", project.brand()),
+            project.brand(),
+        );
         let root = cache_root().join("root");
         let dist = root.join("dist");
         let tools = root.join("tools");
@@ -353,7 +384,10 @@ impl Ctx {
         // busy dest would shadow it and the new run would read the wrong tree.
         let stuck = crate::teardown::reclaim_stale_mounts(&dist);
         if !stuck.is_empty() {
-            log(&format!("refusing to start: {} stale mount(s) could not be cleared: {stuck:?}", stuck.len()));
+            log(&format!(
+                "refusing to start: {} stale mount(s) could not be cleared: {stuck:?}",
+                stuck.len()
+            ));
             kill_spinner(&self.spinner);
             let msg = crate::i18n::t("stale-mounts", project.brand());
             // Block on the message so the user sees it before we exit.
@@ -405,7 +439,9 @@ impl Ctx {
     fn delegate(&mut self) -> Phase {
         #[cfg(target_os = "linux")]
         {
-            if let Some(code) = crate::maybe_run_in_fhs(&self.exe, self.comp_dir.as_deref(), &self.spinner) {
+            if let Some(code) =
+                crate::maybe_run_in_fhs(&self.exe, self.comp_dir.as_deref(), &self.spinner)
+            {
                 if code == APPLY_REQUESTED_EXIT {
                     self.apply_requested.store(true, Ordering::SeqCst);
                     self.exit_code = 0;
@@ -455,7 +491,11 @@ impl Ctx {
         // show feedback so the window/app closing doesn't look like a hang. Its pid is
         // spared from the reap so the reaper doesn't kill the splash we just opened.
         let mut spare = Vec::new();
-        if let Some(s) = show_splash(SplashOpts { text: &crate::i18n::t("quitting", project.brand()), progress: false, brand: project.brand() }) {
+        if let Some(s) = show_splash(SplashOpts {
+            text: &crate::i18n::t("quitting", project.brand()),
+            progress: false,
+            brand: project.brand(),
+        }) {
             spare.extend(s.pid());
             *self.spinner.lock().unwrap() = Some(s);
         }
@@ -498,7 +538,10 @@ impl Ctx {
     /// read-only image (mac dmg) still maps the OLD bytes → notify instead.
     fn relaunch(&mut self, project: &mut dyn Project) -> Phase {
         if !self.exe.starts_with(portable_root()) {
-            crate::notify(project.brand(), &crate::i18n::t("update-applied-restart", project.brand()));
+            crate::notify(
+                project.brand(),
+                &crate::i18n::t("update-applied-restart", project.brand()),
+            );
             return Phase::Done;
         }
         // Release the single-instance lock NOW: the relaunched process takes it during
@@ -506,12 +549,17 @@ impl Ctx {
         drop(self.instance_lock.take());
 
         let mut cmd = Command::new(&self.exe);
-        cmd.args(&self.args).env_clear().envs(self.env0.iter().map(|(k, v)| (k.clone(), v.clone())));
+        cmd.args(&self.args)
+            .env_clear()
+            .envs(self.env0.iter().map(|(k, v)| (k.clone(), v.clone())));
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             let err = cmd.exec(); // replaces this process; only returns on failure
-            log(&format!("relaunch: exec {} failed: {err}", self.exe.display()));
+            log(&format!(
+                "relaunch: exec {} failed: {err}",
+                self.exe.display()
+            ));
         }
         #[cfg(not(unix))]
         {
@@ -520,10 +568,16 @@ impl Ctx {
                     log("relaunch: spawned the updated launcher");
                     return Phase::Done;
                 }
-                Err(e) => log(&format!("relaunch: spawn {} failed: {e}", self.exe.display())),
+                Err(e) => log(&format!(
+                    "relaunch: spawn {} failed: {e}",
+                    self.exe.display()
+                )),
             }
         }
-        crate::notify(project.brand(), &crate::i18n::t("update-applied-restart", project.brand()));
+        crate::notify(
+            project.brand(),
+            &crate::i18n::t("update-applied-restart", project.brand()),
+        );
         Phase::Done
     }
 
@@ -546,7 +600,11 @@ mod tests {
     #[test]
     fn fhs_child_skips_teardown_host_does_not() {
         let after_stack = |in_fhs: bool| if in_fhs { Phase::Done } else { Phase::Teardown };
-        assert_eq!(after_stack(true), Phase::Done, "the child does no teardown — straight to Done");
+        assert_eq!(
+            after_stack(true),
+            Phase::Done,
+            "the child does no teardown — straight to Done"
+        );
         assert_eq!(after_stack(false), Phase::Teardown, "the host tears down");
     }
 
@@ -554,7 +612,13 @@ mod tests {
     /// request, else flush.
     #[test]
     fn host_applies_only_on_request() {
-        let after_teardown = |requested: bool| if requested { Phase::Apply } else { Phase::Flush };
+        let after_teardown = |requested: bool| {
+            if requested {
+                Phase::Apply
+            } else {
+                Phase::Flush
+            }
+        };
         assert_eq!(after_teardown(true), Phase::Apply);
         assert_eq!(after_teardown(false), Phase::Flush);
     }

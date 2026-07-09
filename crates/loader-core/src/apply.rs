@@ -27,7 +27,15 @@ pub fn run(up: &update::Updater, applying_text: &str, brand: &str) -> bool {
     };
     let root = portable_root();
     write_journal(&root, &pending.staging, &pending.remote.commit);
-    let ok = apply_plan(&root, &pending.staging, &pending.remote, &pending.sel, Some(up), applying_text, brand);
+    let ok = apply_plan(
+        &root,
+        &pending.staging,
+        &pending.remote,
+        &pending.sel,
+        Some(up),
+        applying_text,
+        brand,
+    );
     let _ = std::fs::remove_file(journal_path(&root));
     // The staged update is now on the drive — drop the pendrive "in flight" marker
     // so the next launch doesn't try to re-apply it.
@@ -49,7 +57,13 @@ pub fn resume_if_interrupted(applying_text: &str, brand: &str) -> bool {
     let jp = journal_path(&root);
     let mp = update::pending_marker_path();
     // Prefer the apply journal (mid-apply); fall back to the staged-ready marker.
-    let marker = if jp.exists() { Some(jp.clone()) } else if mp.exists() { Some(mp.clone()) } else { None };
+    let marker = if jp.exists() {
+        Some(jp.clone())
+    } else if mp.exists() {
+        Some(mp.clone())
+    } else {
+        None
+    };
     let Some(marker) = marker else {
         cleanup_orphans(&root);
         return false;
@@ -90,12 +104,24 @@ fn write_journal(root: &Path, staging: &Path, commit: &str) {
 
 /// Copy staged files into place (verified, atomic per file), delete pruned files,
 /// then commit the manifest last. `up` (when present) drives the progress splash.
-fn apply_plan(root: &Path, staging: &Path, remote: &Manifest, sel: &manifest::Selection, up: Option<&update::Updater>, applying_text: &str, brand: &str) -> bool {
+fn apply_plan(
+    root: &Path,
+    staging: &Path,
+    remote: &Manifest,
+    sel: &manifest::Selection,
+    up: Option<&update::Updater>,
+    applying_text: &str,
+    brand: &str,
+) -> bool {
     // Same local-or-None decision as the download (local_for_plan): a component missing
     // from the drive means a full re-fetch, so apply must place the full set too (the
     // staging holds exactly what the download fetched). Files absent from staging are
     // skipped below, so this stays safe for the resume path.
-    let mut plan = manifest::diff(update::local_for_plan(remote, sel, root).as_ref(), remote, sel);
+    let mut plan = manifest::diff(
+        update::local_for_plan(remote, sel, root).as_ref(),
+        remote,
+        sel,
+    );
     // Don't carry out removals for artifacts that are already gone — keeps the
     // delete/wipe counts honest and stops a full manifest from re-wiping a zip
     // target that was cleared on a previous apply (mirrors the predownload diff).
@@ -104,10 +130,19 @@ fn apply_plan(root: &Path, staging: &Path, remote: &Manifest, sel: &manifest::Se
     let commit = remote.commit.get(..8).unwrap_or(&remote.commit);
     crate::log(&format!(
         "apply: placing {} item(s) + {} deletion(s) + {} wipe(s) onto {} -> version {} (commit {})",
-        plan.to_download.len(), plan.to_delete.len(), plan.to_wipe_dirs.len(), root.display(), remote.version, commit,
+        plan.to_download.len(),
+        plan.to_delete.len(),
+        plan.to_wipe_dirs.len(),
+        root.display(),
+        remote.version,
+        commit,
     ));
     let total_bytes: u64 = plan.to_download.iter().map(|e| e.size.unwrap_or(0)).sum();
-    let mut splash = crate::show_splash(crate::SplashOpts { text: applying_text, progress: true, brand });
+    let mut splash = crate::show_splash(crate::SplashOpts {
+        text: applying_text,
+        progress: true,
+        brand,
+    });
     let mut done = 0u64;
     let mut done_bytes = 0u64;
     // Log a terminal progress line at most every ~5% (so a 60k-file windows apply
@@ -115,8 +150,16 @@ fn apply_plan(root: &Path, staging: &Path, remote: &Manifest, sel: &manifest::Se
     // the throughput indicator (copy-onto-drive speed).
     let mut next_log = 0u64;
     let start = std::time::Instant::now();
-    let tick = |done: u64, done_bytes: u64, splash: &mut Option<crate::Splash>, up: Option<&update::Updater>, next_log: &mut u64| {
-        let pct = if total == 0 { 100 } else { (done * 100 / total) as u8 };
+    let tick = |done: u64,
+                done_bytes: u64,
+                splash: &mut Option<crate::Splash>,
+                up: Option<&update::Updater>,
+                next_log: &mut u64| {
+        let pct = if total == 0 {
+            100
+        } else {
+            (done * 100 / total) as u8
+        };
         if let Some(s) = splash.as_mut() {
             s.set_progress(pct);
         }
@@ -157,7 +200,10 @@ fn apply_plan(root: &Path, staging: &Path, remote: &Manifest, sel: &manifest::Se
                         crate::log(&format!("apply: unzip {} -> {t} failed: {err}", e.path));
                     }
                 }
-                _ => crate::log(&format!("apply: zip {} has no safe target — skipping", e.path)),
+                _ => crate::log(&format!(
+                    "apply: zip {} has no safe target — skipping",
+                    e.path
+                )),
             }
         } else {
             let dest = root.join(&e.path);
@@ -197,7 +243,10 @@ fn apply_plan(root: &Path, staging: &Path, remote: &Manifest, sel: &manifest::Se
     }
     crate::log(&format!(
         "update applied: version {} (commit {}) — {} placed, {} removed",
-        remote.version, commit, plan.to_download.len(), plan.to_delete.len(),
+        remote.version,
+        commit,
+        plan.to_download.len(),
+        plan.to_delete.len(),
     ));
     true
 }
@@ -205,7 +254,13 @@ fn apply_plan(root: &Path, staging: &Path, remote: &Manifest, sel: &manifest::Se
 /// Place one file atomically: copy → fsync → sha-verify → same-dir rename. The
 /// launcher's OWN running binary needs the Windows rename-away dance; unix can
 /// replace a running file directly.
-fn place_file(src: &Path, dest: &Path, sha: Option<&str>, exec: bool, me: Option<&Path>) -> std::io::Result<()> {
+fn place_file(
+    src: &Path,
+    dest: &Path,
+    sha: Option<&str>,
+    exec: bool,
+    me: Option<&Path>,
+) -> std::io::Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -229,7 +284,10 @@ fn place_file(src: &Path, dest: &Path, sha: Option<&str>, exec: bool, me: Option
             let got = manifest::sha256_file(&tmp)?;
             if got != want {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(std::io::Error::other(format!("sha mismatch on drive for {}", dest.display())));
+                return Err(std::io::Error::other(format!(
+                    "sha mismatch on drive for {}",
+                    dest.display()
+                )));
             }
         }
     }
@@ -253,8 +311,10 @@ fn place_file(src: &Path, dest: &Path, sha: Option<&str>, exec: bool, me: Option
 fn unpack_zip(zip_path: &Path, dest: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dest)?;
     let f = std::fs::File::open(zip_path)?;
-    let mut ar = zip::ZipArchive::new(f).map_err(|e| std::io::Error::other(format!("open zip: {e}")))?;
-    ar.extract(dest).map_err(|e| std::io::Error::other(format!("extract zip: {e}")))?;
+    let mut ar =
+        zip::ZipArchive::new(f).map_err(|e| std::io::Error::other(format!("open zip: {e}")))?;
+    ar.extract(dest)
+        .map_err(|e| std::io::Error::other(format!("extract zip: {e}")))?;
     Ok(())
 }
 
@@ -282,7 +342,10 @@ fn with_ext(p: &Path, ext: &str) -> PathBuf {
 
 /// Remove now-empty managed dirs left by deletions (deepest first). Never models/data.
 fn prune_empty_dirs(root: &Path, deleted: &[String]) {
-    let mut dirs: Vec<&str> = deleted.iter().filter_map(|p| p.rsplit_once('/').map(|(d, _)| d)).collect();
+    let mut dirs: Vec<&str> = deleted
+        .iter()
+        .filter_map(|p| p.rsplit_once('/').map(|(d, _)| d))
+        .collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
     dirs.dedup();
     for d in dirs {
@@ -309,8 +372,8 @@ mod tests {
         {
             let f = std::fs::File::create(&zip_path).unwrap();
             let mut w = zip::ZipWriter::new(f);
-            let opts: zip::write::SimpleFileOptions =
-                zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
             w.start_file("top.txt", opts).unwrap();
             w.write_all(b"top").unwrap();
             w.add_directory("sub", opts).unwrap();
@@ -328,9 +391,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&target);
         unpack_zip(&zip_path, &target).unwrap();
 
-        assert_eq!(std::fs::read_to_string(target.join("top.txt")).unwrap(), "top");
-        assert_eq!(std::fs::read_to_string(target.join("sub/inner.txt")).unwrap(), "inner");
-        assert!(!target.join("STALE").exists(), "wipe-before-unpack must drop stale files");
+        assert_eq!(
+            std::fs::read_to_string(target.join("top.txt")).unwrap(),
+            "top"
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("sub/inner.txt")).unwrap(),
+            "inner"
+        );
+        assert!(
+            !target.join("STALE").exists(),
+            "wipe-before-unpack must drop stale files"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -342,7 +414,9 @@ fn cleanup_orphans(root: &Path) {
         if depth > 3 {
             return;
         }
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name();
@@ -352,7 +426,10 @@ fn cleanup_orphans(root: &Path) {
             }
             if p.is_dir() {
                 walk(&p, depth + 1);
-            } else if name.ends_with(".new") || name.ends_with(".old") || name.starts_with(".hbr-new") {
+            } else if name.ends_with(".new")
+                || name.ends_with(".old")
+                || name.starts_with(".hbr-new")
+            {
                 let _ = std::fs::remove_file(&p);
             }
         }

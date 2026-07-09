@@ -13,7 +13,10 @@ use loader_engine::Config;
 use loader_manifest::ClassifyTable;
 
 #[derive(Parser)]
-#[command(name = "xtask", about = "loader build orchestrator (loader.toml-driven)")]
+#[command(
+    name = "xtask",
+    about = "loader build orchestrator (loader.toml-driven)"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -149,7 +152,9 @@ fn main() -> Result<()> {
 
 /// The PROJECT root: PLANAI_REPO_ROOT (exported by the Makefile before ninja) else cwd.
 fn repo_root() -> PathBuf {
-    std::env::var_os("PLANAI_REPO_ROOT").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    std::env::var_os("PLANAI_REPO_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
 /// Print loader.toml as compact JSON via the Rust `toml` parser. Shell scripts query
@@ -157,16 +162,22 @@ fn repo_root() -> PathBuf {
 /// the build has exactly ONE TOML parser (this one), not a second in bash.
 fn config_json() -> Result<()> {
     let path = repo_root().join("loader.toml");
-    let txt = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let v: toml::Value = toml::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
-    println!("{}", serde_json::to_string(&v).context("loader.toml -> json")?);
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let v: toml::Value =
+        toml::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&v).context("loader.toml -> json")?
+    );
     Ok(())
 }
 
 fn load_cfg() -> Result<(Config, PathBuf)> {
     let root = repo_root();
     let path = root.join("loader.toml");
-    let txt = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let cfg = loader_engine::parse(&txt).with_context(|| format!("parsing {}", path.display()))?;
     Ok((cfg, root))
 }
@@ -184,7 +195,11 @@ fn flake_ref(root: &Path) -> String {
     let mut up = 0usize;
     loop {
         if dir.join("flake.nix").is_file() {
-            return if up == 0 { ".".into() } else { vec![".."; up].join("/") };
+            return if up == 0 {
+                ".".into()
+            } else {
+                vec![".."; up].join("/")
+            };
         }
         if !dir.pop() {
             return ".".into();
@@ -196,19 +211,36 @@ fn flake_ref(root: &Path) -> String {
 /// The loader scripts dir the emitted graph's `@loader/` tokens resolve to. Defaults
 /// to the vendored submodule path; overridable for the in-tree byte-parity check.
 fn loader_dir() -> String {
-    std::env::var("PLANAI_LOADER_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "third_party/loader/scripts".into())
+    std::env::var("PLANAI_LOADER_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "third_party/loader/scripts".into())
 }
 
 /// A top-level string array from usb.lock (e.g. `.targets`); None if absent.
 fn lock_array(root: &Path, key: &str) -> Option<Vec<String>> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("usb.lock")).ok()?).ok()?;
-    v.get(key)?.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("usb.lock")).ok()?).ok()?;
+    v.get(key)?.as_array().map(|a| {
+        a.iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect()
+    })
 }
 
 fn resolve_targets(cfg: &Config, root: &Path) -> Result<Vec<String>> {
-    let env_val = cfg.targets.select_env.as_ref().and_then(|k| std::env::var(k).ok());
-    let lock = cfg.targets.select_lock.as_ref().and_then(|k| lock_array(root, k));
-    cfg.resolve_targets(env_val.as_deref(), lock.as_deref()).map_err(|e| anyhow::anyhow!(e))
+    let env_val = cfg
+        .targets
+        .select_env
+        .as_ref()
+        .and_then(|k| std::env::var(k).ok());
+    let lock = cfg
+        .targets
+        .select_lock
+        .as_ref()
+        .and_then(|k| lock_array(root, k));
+    cfg.resolve_targets(env_val.as_deref(), lock.as_deref())
+        .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// Build the manifest PLATFORM classification table from loader.toml's
@@ -225,7 +257,11 @@ fn classify_table(cfg: &Config) -> ClassifyTable {
 }
 
 fn default_features(cfg: &Config) -> Vec<String> {
-    cfg.features.iter().filter(|f| f.default).map(|f| f.name.clone()).collect()
+    cfg.features
+        .iter()
+        .filter(|f| f.default)
+        .map(|f| f.name.clone())
+        .collect()
 }
 
 /// The update URL: an explicit --url override, else loader.toml [manifest].update_url.
@@ -243,9 +279,16 @@ fn write_ninja() -> Result<()> {
     let (cfg, root) = load_cfg()?;
     let targets = resolve_targets(&cfg, &root)?;
     let ollama = cfg.flavour_keys_for("ollama", &targets);
-    eprintln!("==> graph platforms: {} | ollama: {}", targets.join(" "), ollama.join(" "));
+    eprintln!(
+        "==> graph platforms: {} | ollama: {}",
+        targets.join(" "),
+        ollama.join(" ")
+    );
     let (srcs, tree) = loader_engine::fs_src_fns(root.clone());
-    let f = loader_engine::SrcFns { srcs: &srcs, tree: &tree };
+    let f = loader_engine::SrcFns {
+        srcs: &srcs,
+        tree: &tree,
+    };
     let ninja = loader_engine::render(&cfg, &targets, &loader_dir(), &f, &flake_ref(&root));
     std::fs::write(root.join("build.ninja"), ninja).context("writing build.ninja")?;
     Ok(())
@@ -253,7 +296,8 @@ fn write_ninja() -> Result<()> {
 
 fn gen_makefile() -> Result<()> {
     let (cfg, root) = load_cfg()?;
-    let mk = loader_engine::render_makefile(&cfg, &flake_ref(&root)).map_err(|e| anyhow::anyhow!(e))?;
+    let mk =
+        loader_engine::render_makefile(&cfg, &flake_ref(&root)).map_err(|e| anyhow::anyhow!(e))?;
     let out = root.join("Makefile");
     std::fs::write(&out, mk).with_context(|| format!("writing {}", out.display()))?;
     eprintln!("==> wrote {}", out.display());
@@ -269,7 +313,10 @@ fn build(mut targets: Vec<String>) -> Result<()> {
     // keep REPO_ROOT = the project root rather than re-rooting to the submodule via
     // $SCRIPT_DIR/.. (see scripts/lib.sh). The engine already runs from the project root.
     let mut cmd = Command::new("ninja");
-    cmd.env("PLANAI_REPO_ROOT", repo_root()).arg("-f").arg("build.ninja").args(&targets);
+    cmd.env("PLANAI_REPO_ROOT", repo_root())
+        .arg("-f")
+        .arg("build.ninja")
+        .args(&targets);
     run(&mut cmd).context("ninja build")
 }
 
@@ -279,7 +326,10 @@ fn components_manifest(a: ComponentsManifestArgs) -> Result<()> {
     let (cfg, _root) = load_cfg()?;
     let dir = &a.dir;
     if !dir.is_dir() {
-        bail!("{} is not a directory — pack the components first", dir.display());
+        bail!(
+            "{} is not a directory — pack the components first",
+            dir.display()
+        );
     }
     // Generic inventory of the packed component archives present in the pool. The engine is
     // project-agnostic: it does NOT know about ollama / runtimes / a usb.lock (those are a
@@ -302,8 +352,13 @@ fn components_manifest(a: ComponentsManifestArgs) -> Result<()> {
         "note": "inventory of packed component archives; per-OS selection lives in each bundle's components/<os>/manifest.json",
     });
     let out = dir.join("manifest.json");
-    std::fs::write(&out, serde_json::to_string_pretty(&manifest)?).with_context(|| format!("writing {}", out.display()))?;
-    eprintln!("==> components manifest -> {} ({} entries)", out.display(), components.len());
+    std::fs::write(&out, serde_json::to_string_pretty(&manifest)?)
+        .with_context(|| format!("writing {}", out.display()))?;
+    eprintln!(
+        "==> components manifest -> {} ({} entries)",
+        out.display(),
+        components.len()
+    );
     Ok(())
 }
 
@@ -313,7 +368,10 @@ fn image_prep(a: ImagePrepArgs) -> Result<()> {
     let (cfg, _root) = load_cfg()?;
     let root = &a.root;
     let manifest_path = root.join("update.json");
-    let m = loader_manifest::Manifest::from_json(&std::fs::read_to_string(&manifest_path).with_context(|| format!("reading {}", manifest_path.display()))?)?;
+    let m = loader_manifest::Manifest::from_json(
+        &std::fs::read_to_string(&manifest_path)
+            .with_context(|| format!("reading {}", manifest_path.display()))?,
+    )?;
     let default_on = default_features(&cfg);
     let mut dropped = 0usize;
     let mut bytes = 0u64;
@@ -331,7 +389,8 @@ fn image_prep(a: ImagePrepArgs) -> Result<()> {
         if let Some(t) = e.target.as_deref() {
             let tp = root.join(t);
             if tp.is_dir() {
-                std::fs::remove_dir_all(&tp).with_context(|| format!("removing {}", tp.display()))?;
+                std::fs::remove_dir_all(&tp)
+                    .with_context(|| format!("removing {}", tp.display()))?;
                 dropped += 1;
             }
         }
@@ -351,8 +410,16 @@ fn gen_manifest(a: ManifestArgs) -> Result<()> {
     let (cfg, _root) = load_cfg()?;
     let table = classify_table(&cfg);
     let url = effective_url(&cfg, &a.url);
-    let m = loader_manifest::generate(&a.root, &cfg.manifest.product, &a.version, &a.commit, &url, &a.built_at, &table)
-        .with_context(|| format!("scanning {}", a.root.display()))?;
+    let m = loader_manifest::generate(
+        &a.root,
+        &cfg.manifest.product,
+        &a.version,
+        &a.commit,
+        &url,
+        &a.built_at,
+        &table,
+    )
+    .with_context(|| format!("scanning {}", a.root.display()))?;
     let json = m.to_json_pretty();
     match a.out {
         Some(p) => std::fs::write(&p, json).with_context(|| format!("writing {}", p.display()))?,
@@ -363,19 +430,44 @@ fn gen_manifest(a: ManifestArgs) -> Result<()> {
 
 fn tarball(a: TarballArgs) -> Result<()> {
     let (cfg, _root) = load_cfg()?;
-    let root = std::fs::canonicalize(&a.root).with_context(|| format!("canonicalize {}", a.root.display()))?;
-    build_tarball(&cfg, &root, &a.out, &a.version, &a.commit, &a.url, &a.built_at)
+    let root = std::fs::canonicalize(&a.root)
+        .with_context(|| format!("canonicalize {}", a.root.display()))?;
+    build_tarball(
+        &cfg,
+        &root,
+        &a.out,
+        &a.version,
+        &a.commit,
+        &a.url,
+        &a.built_at,
+    )
 }
 
 /// Scan a drive-content `root`, generate the update manifest + 404 landing, and tar
 /// `{manifest.json, 404.html, files/<…>}` to `out` (`tar -h` dereferences the mirror's
 /// symlinks). Shared by `tarball` (pre-built root) and `update-tarball` (root assembled
 /// from loader.toml [layout]).
-fn build_tarball(cfg: &Config, root: &Path, out: &Path, version: &str, commit: &str, url_arg: &str, built_at: &str) -> Result<()> {
+fn build_tarball(
+    cfg: &Config,
+    root: &Path,
+    out: &Path,
+    version: &str,
+    commit: &str,
+    url_arg: &str,
+    built_at: &str,
+) -> Result<()> {
     let table = classify_table(cfg);
     let url = effective_url(cfg, url_arg);
-    let m = loader_manifest::generate(root, &cfg.manifest.product, version, commit, &url, built_at, &table)
-        .with_context(|| format!("scanning {}", root.display()))?;
+    let m = loader_manifest::generate(
+        root,
+        &cfg.manifest.product,
+        version,
+        commit,
+        &url,
+        built_at,
+        &table,
+    )
+    .with_context(|| format!("scanning {}", root.display()))?;
     let stage = out.with_extension("stage");
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
@@ -392,10 +484,18 @@ fn build_tarball(cfg: &Config, root: &Path, out: &Path, version: &str, commit: &
     } else {
         cmd.arg("-z");
     }
-    cmd.arg("-chf").arg(out).arg("manifest.json").arg("404.html").arg("files");
+    cmd.arg("-chf")
+        .arg(out)
+        .arg("manifest.json")
+        .arg("404.html")
+        .arg("files");
     run(&mut cmd).context("creating tarball")?;
     let _ = std::fs::remove_dir_all(&stage);
-    eprintln!("==> update tarball -> {} ({} files)", out.display(), m.files.len());
+    eprintln!(
+        "==> update tarball -> {} ({} files)",
+        out.display(),
+        m.files.len()
+    );
     Ok(())
 }
 
@@ -410,12 +510,29 @@ fn update_tarball(a: UpdateTarballArgs) -> Result<()> {
     let bundle = root.join("dist/bundle");
 
     let out = a.out.unwrap_or_else(|| {
-        let rel = cfg.manifest.upload.default_tarball.clone().unwrap_or_else(|| format!("dist/{}-update.tar.gz", cfg.manifest.product));
+        let rel = cfg
+            .manifest
+            .upload
+            .default_tarball
+            .clone()
+            .unwrap_or_else(|| format!("dist/{}-update.tar.gz", cfg.manifest.product));
         root.join(rel)
     });
-    let version = if a.version.is_empty() { resolve_version(&cfg, &root)? } else { a.version.clone() };
-    let commit = if a.commit.is_empty() { git_commit(&root) } else { a.commit.clone() };
-    let built_at = if a.built_at.is_empty() { now_utc() } else { a.built_at.clone() };
+    let version = if a.version.is_empty() {
+        resolve_version(&cfg, &root)?
+    } else {
+        a.version.clone()
+    };
+    let commit = if a.commit.is_empty() {
+        git_commit(&root)
+    } else {
+        a.commit.clone()
+    };
+    let built_at = if a.built_at.is_empty() {
+        now_utc()
+    } else {
+        a.built_at.clone()
+    };
 
     // symlink mirror under dist/.update-mirror; targets are absolute so they resolve
     // regardless of where build_tarball canonicalizes/tars from.
@@ -427,8 +544,10 @@ fn update_tarball(a: UpdateTarballArgs) -> Result<()> {
         if !src.exists() {
             return Ok(false);
         }
-        let abs = std::fs::canonicalize(&src).with_context(|| format!("canonicalize {}", src.display()))?;
-        std::os::unix::fs::symlink(&abs, mirror.join(name)).with_context(|| format!("link {name}"))?;
+        let abs = std::fs::canonicalize(&src)
+            .with_context(|| format!("canonicalize {}", src.display()))?;
+        std::os::unix::fs::symlink(&abs, mirror.join(name))
+            .with_context(|| format!("link {name}"))?;
         eprintln!("==> include {name}");
         Ok(true)
     };
@@ -439,7 +558,10 @@ fn update_tarball(a: UpdateTarballArgs) -> Result<()> {
         }
     }
     if launchers == 0 {
-        bail!("no launchers in {} — run `make bundles` first", bundle.display());
+        bail!(
+            "no launchers in {} — run `make bundles` first",
+            bundle.display()
+        );
     }
     for name in extra_files(&cfg) {
         link(&name)?;
@@ -449,7 +571,12 @@ fn update_tarball(a: UpdateTarballArgs) -> Result<()> {
     let res = build_tarball(&cfg, &mirror, &out, &version, &commit, &a.url, &built_at);
     let _ = std::fs::remove_dir_all(&mirror);
     res?;
-    eprintln!("==> update tarball -> {} (url={} commit={})", out.display(), effective_url(&cfg, &a.url), &commit[..commit.len().min(8)]);
+    eprintln!(
+        "==> update tarball -> {} (url={} commit={})",
+        out.display(),
+        effective_url(&cfg, &a.url),
+        &commit[..commit.len().min(8)]
+    );
     Ok(())
 }
 
@@ -459,7 +586,11 @@ fn launcher_files(cfg: &Config) -> Vec<String> {
         .as_ref()
         .and_then(|l| l.get("launcher_artifact"))
         .and_then(|v| v.as_table())
-        .map(|t| t.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|t| {
+            t.values()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -469,7 +600,11 @@ fn extra_files(cfg: &Config) -> Vec<String> {
         .as_ref()
         .and_then(|l| l.get("extra_files"))
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -480,12 +615,20 @@ fn resolve_version(cfg: &Config, root: &Path) -> Result<String> {
         return Ok("0.0.0".into());
     };
     let p = root.join(&vs.file);
-    let txt = std::fs::read_to_string(&p).with_context(|| format!("reading version from {}", p.display()))?;
-    let json: serde_json::Value = serde_json::from_str(&txt).with_context(|| format!("parsing {}", p.display()))?;
+    let txt = std::fs::read_to_string(&p)
+        .with_context(|| format!("reading version from {}", p.display()))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&txt).with_context(|| format!("parsing {}", p.display()))?;
     json.pointer(&vs.pointer)
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .ok_or_else(|| anyhow::anyhow!("[manifest.version]: {} has no string at pointer {}", vs.file, vs.pointer))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "[manifest.version]: {} has no string at pointer {}",
+                vs.file,
+                vs.pointer
+            )
+        })
 }
 
 /// `git rev-parse HEAD` at `root`, or "" when not a repo.
@@ -520,7 +663,10 @@ fn landing_404(cfg: &Config, base: &str) -> String {
     let mut links = String::new();
     if let Some(layout) = &cfg.layout {
         if let Some(map) = layout.get("launcher_artifact").and_then(|v| v.as_table()) {
-            let mut entries: Vec<(&String, &str)> = map.iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s))).collect();
+            let mut entries: Vec<(&String, &str)> = map
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k, s)))
+                .collect();
             entries.sort_by(|a, b| a.0.cmp(b.0));
             for (target, file) in entries {
                 links.push_str(&format!("      <li><a href=\"{base}/files/{file}\"><span>{product} — {target}</span><span class=\"os\">{file}</span></a></li>\n"));
@@ -610,7 +756,10 @@ struct StatusResp {
 
 fn upload(a: UploadArgs) -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3600)).build().context("failed to build HTTP client")?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(3600))
+        .build()
+        .context("failed to build HTTP client")?;
     let tarball = resolve_tarball(&a)?;
     deploy(&client, &a, &tarball)
 }
@@ -651,11 +800,21 @@ fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs, tarball: &Path) ->
         None => who
             .webspace_id
             .clone()
-            .inspect(|id| eprintln!("using token's scoped webspace: {} ({id})", who.webspace_name.as_deref().unwrap_or("unknown")))
-            .ok_or_else(|| anyhow::anyhow!("token not scoped to a webspace — pass --webspace-id"))?,
+            .inspect(|id| {
+                eprintln!(
+                    "using token's scoped webspace: {} ({id})",
+                    who.webspace_name.as_deref().unwrap_or("unknown")
+                )
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!("token not scoped to a webspace — pass --webspace-id")
+            })?,
     };
     if !tarball.is_file() {
-        bail!("{} not found — run `make update-tarball` first", tarball.display());
+        bail!(
+            "{} not found — run `make update-tarball` first",
+            tarball.display()
+        );
     }
     let mut url = format!("{base}/api/v1/deploy/{webspace}");
     if let Some(b) = &a.branch {
@@ -663,7 +822,12 @@ fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs, tarball: &Path) ->
     }
     eprintln!("uploading {} to webspace {webspace}…", tarball.display());
     let body = reqwest::blocking::Body::from(std::fs::File::open(tarball)?);
-    let resp = client.post(&url).bearer_auth(&a.token).body(body).send().context("upload failed")?;
+    let resp = client
+        .post(&url)
+        .bearer_auth(&a.token)
+        .body(body)
+        .send()
+        .context("upload failed")?;
     if !resp.status().is_success() {
         let code = resp.status();
         let txt = resp.text().unwrap_or_default();
@@ -682,7 +846,10 @@ fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs, tarball: &Path) ->
             .send()
             .context("polling status")?;
         if !resp.status().is_success() {
-            bail!("status poll failed ({}) — bad token or webspace?", resp.status());
+            bail!(
+                "status poll failed ({}) — bad token or webspace?",
+                resp.status()
+            );
         }
         let st: StatusResp = resp.json().context("decoding status")?;
         eprintln!("  status: {}", st.status);
@@ -691,14 +858,21 @@ fn deploy(client: &reqwest::blocking::Client, a: &UploadArgs, tarball: &Path) ->
                 eprintln!("==> deployed");
                 return Ok(());
             }
-            "failed" | "error" => bail!("deployment failed: {}", st.error_message.unwrap_or_default()),
+            "failed" | "error" => bail!(
+                "deployment failed: {}",
+                st.error_message.unwrap_or_default()
+            ),
             _ => {}
         }
     }
 }
 
 fn whoami(client: &reqwest::blocking::Client, base: &str, token: &str) -> Result<Whoami> {
-    let resp = client.get(format!("{base}/api/v1/deploy/whoami")).bearer_auth(token).send().context("whoami request failed")?;
+    let resp = client
+        .get(format!("{base}/api/v1/deploy/whoami"))
+        .bearer_auth(token)
+        .send()
+        .context("whoami request failed")?;
     if !resp.status().is_success() {
         bail!("whoami failed ({}) — bad token?", resp.status());
     }
@@ -707,6 +881,12 @@ fn whoami(client: &reqwest::blocking::Client, base: &str, token: &str) -> Result
 
 fn percent(s: &str) -> String {
     s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }

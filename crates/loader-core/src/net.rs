@@ -31,7 +31,13 @@ pub fn client() -> reqwest::Client {
 
 /// Fetch a URL as text (e.g. the remote manifest JSON).
 pub async fn get_string(url: &str) -> Result<String> {
-    Ok(client().get(url).send().await?.error_for_status()?.text().await?)
+    Ok(client()
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?)
 }
 
 fn part_path(dest: &Path) -> PathBuf {

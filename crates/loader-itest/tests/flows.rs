@@ -67,7 +67,11 @@ fn spawn_service(dir: &Path, name: &str, child: bool) -> u32 {
 fn wait_flag(p: &Path, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !p.exists() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what} ({})", p.display());
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what} ({})",
+            p.display()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -88,11 +92,19 @@ fn teardown_stops_and_reaps_a_tracked_service() {
     wait_flag(&dir.join("svc.started"), "svc.started");
     assert!(is_alive(pid), "service should be running before teardown");
 
-    let mut project = MockProject { teardown_flag: dir.join("teardown.ran") };
+    let mut project = MockProject {
+        teardown_flag: dir.join("teardown.ran"),
+    };
     teardown::run(&mut project, &[], &[]);
 
-    assert!(dir.join("teardown.ran").exists(), "project.teardown_session ran");
-    assert!(dir.join("svc.stopped").exists(), "service got SIGTERM and stopped gracefully");
+    assert!(
+        dir.join("teardown.ran").exists(),
+        "project.teardown_session ran"
+    );
+    assert!(
+        dir.join("svc.stopped").exists(),
+        "service got SIGTERM and stopped gracefully"
+    );
     assert!(!is_alive(pid), "service must be reaped after teardown");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -108,13 +120,18 @@ fn teardown_reaps_the_whole_subtree() {
     wait_flag(&dir.join("svc.started"), "svc.started");
     wait_flag(&dir.join("svc.child.started"), "svc.child.started");
 
-    let mut project = MockProject { teardown_flag: dir.join("teardown.ran") };
+    let mut project = MockProject {
+        teardown_flag: dir.join("teardown.ran"),
+    };
     teardown::run(&mut project, &[], &[]);
 
     assert!(!is_alive(pid), "tracked root must be reaped");
     assert!(dir.join("svc.stopped").exists(), "root stopped gracefully");
     // The grandchild is reached only via the subtree walk.
-    assert!(dir.join("svc.child.stopped").exists(), "grandchild stopped via the subtree reap");
+    assert!(
+        dir.join("svc.child.stopped").exists(),
+        "grandchild stopped via the subtree reap"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -129,13 +146,17 @@ fn spared_pid_is_not_reaped() {
     wait_flag(&dir.join("keep.started"), "keep.started");
     wait_flag(&dir.join("drop.started"), "drop.started");
 
-    let mut project = MockProject { teardown_flag: dir.join("teardown.ran") };
+    let mut project = MockProject {
+        teardown_flag: dir.join("teardown.ran"),
+    };
     teardown::run(&mut project, &[], &[keep]); // spare `keep`
 
     assert!(!is_alive(drop), "unspared service must be reaped");
     assert!(is_alive(keep), "spared service must survive the reap");
     // Clean up the spared one ourselves.
-    unsafe { libc::kill(keep as libc::pid_t, libc::SIGKILL); }
+    unsafe {
+        libc::kill(keep as libc::pid_t, libc::SIGKILL);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -184,25 +205,46 @@ fn make_flow_pack_then_provide_versioned_extract() {
             return;
         }
     };
-    assert!(matches!(kind, loader_core::MountKind::None), "an extracted component reports None");
-    assert_eq!(std::fs::read(dest.join("hello.txt")).unwrap(), b"payload", "payload present at dest");
+    assert!(
+        matches!(kind, loader_core::MountKind::None),
+        "an extracted component reports None"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("hello.txt")).unwrap(),
+        b"payload",
+        "payload present at dest"
+    );
 
     // 3. Versioned: dest is a symlink into dist/.slots/runtime-<tag>/.
     let meta = std::fs::symlink_metadata(&dest).unwrap();
-    assert!(meta.file_type().is_symlink(), "dest is a symlink to the versioned dir");
+    assert!(
+        meta.file_type().is_symlink(),
+        "dest is a symlink to the versioned dir"
+    );
     let slots = dist.join(".slots");
     let versions: Vec<_> = std::fs::read_dir(&slots)
         .unwrap()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("runtime-"))
         .collect();
-    assert_eq!(versions.len(), 1, "exactly one extracted version after one provide");
+    assert_eq!(
+        versions.len(),
+        1,
+        "exactly one extracted version after one provide"
+    );
 
     // 4. Re-provide the SAME pack: reuses the version, GC keeps it to one.
     loader_core::provide(&comp, "runtime", &dest, &tools, true).expect("re-provide");
     let versions2 = std::fs::read_dir(&slots).unwrap().flatten().count();
-    assert_eq!(versions2, 1, "re-providing the same version doesn't pile up dirs");
-    assert_eq!(std::fs::read(dest.join("hello.txt")).unwrap(), b"payload", "payload still present");
+    assert_eq!(
+        versions2, 1,
+        "re-providing the same version doesn't pile up dirs"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("hello.txt")).unwrap(),
+        b"payload",
+        "payload still present"
+    );
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -234,19 +276,26 @@ fn example_make_image_end_to_end() {
             .unwrap_or(false)
     };
     assert!(run("image"), "the example make→image flow should succeed");
-    assert!(example.join("dist/fake-product.img").is_file(), "a FAT32 image is produced");
+    assert!(
+        example.join("dist/fake-product.img").is_file(),
+        "a FAT32 image is produced"
+    );
 
     // The launcher side: discover the produced pool, then extract a component.
     let pool_base = example.join("dist/bundle/components");
-    let pool = loader_core::resolve_pool(&pool_base).expect("resolve_pool adopts the produced pool");
+    let pool =
+        loader_core::resolve_pool(&pool_base).expect("resolve_pool adopts the produced pool");
     let dest = example.join("dist/.consume/runtime");
     let tools = example.join("dist/.consume/tools");
     match loader_core::provide(&pool, "runtime", &dest, &tools, true) {
         Ok(_) => assert!(
-            dest.join("lib/python3.11/site-packages/open_webui/main.py").exists(),
+            dest.join("lib/python3.11/site-packages/open_webui/main.py")
+                .exists(),
             "the loader extracted the runtime component from the example pool"
         ),
-        Err(e) => eprintln!("SKIP example_make_image provide: {e} (itest built without a real PLANAI_UNSQUASHFS)"),
+        Err(e) => eprintln!(
+            "SKIP example_make_image provide: {e} (itest built without a real PLANAI_UNSQUASHFS)"
+        ),
     }
     // Leave dist/ for inspection; `make clean` removes it.
     let _ = std::fs::remove_dir_all(example.join("dist/.consume"));
@@ -255,7 +304,9 @@ fn example_make_image_end_to_end() {
 /// Minimal `which` so the make-flow test needn't add a dependency.
 fn which(bin: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).map(|d| d.join(bin)).find(|p| p.is_file())
+        std::env::split_paths(&paths)
+            .map(|d| d.join(bin))
+            .find(|p| p.is_file())
     })
 }
 
@@ -268,10 +319,19 @@ fn reclaim_is_clean_when_no_stale_mounts() {
     std::fs::create_dir_all(dir.join("ollama")).unwrap(); // a plain (unmounted) slot dir
     std::fs::write(dir.join("ollama").join("file"), b"x").unwrap();
     let stuck = teardown::reclaim_stale_mounts(&dir);
-    assert!(stuck.is_empty(), "a dir with no mountpoints leaves nothing stuck: {stuck:?}");
+    assert!(
+        stuck.is_empty(),
+        "a dir with no mountpoints leaves nothing stuck: {stuck:?}"
+    );
 
     // unmount_all over a "linked in place" (extracted) mount is a no-op terminal.
-    teardown::unmount_all(&[Mount { dest: dir.join("ollama"), kind: loader_core::MountKind::None }]);
-    assert!(dir.join("ollama").join("file").exists(), "an in-place provide is untouched by teardown");
+    teardown::unmount_all(&[Mount {
+        dest: dir.join("ollama"),
+        kind: loader_core::MountKind::None,
+    }]);
+    assert!(
+        dir.join("ollama").join("file").exists(),
+        "an in-place provide is untouched by teardown"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

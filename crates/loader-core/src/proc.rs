@@ -33,7 +33,10 @@ pub fn track(pid: u32, label: &str) -> u32 {
     if let Ok(mut g) = reg().lock() {
         // Defensive: a recycled pid shouldn't double-register.
         g.retain(|p| p.pid != pid);
-        g.push(Proc { pid, label: label.to_string() });
+        g.push(Proc {
+            pid,
+            label: label.to_string(),
+        });
     }
     pid
 }
@@ -70,11 +73,18 @@ mod tests {
         track(900002, "beta");
         track(900001, "alpha-again"); // re-track same pid → no duplicate
         let snap = snapshot();
-        assert_eq!(snap.iter().filter(|p| p.pid == 900001).count(), 1, "no dup for re-tracked pid");
+        assert_eq!(
+            snap.iter().filter(|p| p.pid == 900001).count(),
+            1,
+            "no dup for re-tracked pid"
+        );
         assert!(snap.iter().any(|p| p.pid == 900002 && p.label == "beta"));
         untrack(900001);
         untrack(900002);
         let snap = snapshot();
-        assert!(!snap.iter().any(|p| p.pid == 900001 || p.pid == 900002), "both untracked");
+        assert!(
+            !snap.iter().any(|p| p.pid == 900001 || p.pid == 900002),
+            "both untracked"
+        );
     }
 }

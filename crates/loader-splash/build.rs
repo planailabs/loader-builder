@@ -8,7 +8,9 @@ fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let dst = Path::new(&out).join("spinner");
     let bytes = match env::var("PLANAI_SPINNER_BIN") {
-        Ok(p) if !p.is_empty() => fs::read(&p).unwrap_or_else(|e| panic!("read PLANAI_SPINNER_BIN={p}: {e}")),
+        Ok(p) if !p.is_empty() => {
+            fs::read(&p).unwrap_or_else(|e| panic!("read PLANAI_SPINNER_BIN={p}: {e}"))
+        }
         _ => Vec::new(),
     };
     fs::write(&dst, bytes).unwrap();

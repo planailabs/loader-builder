@@ -25,7 +25,9 @@ pub const BWRAP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bwrap"));
 // keep calling `notify` / `kill_spinner` / `Splash` / `SplashOpts` unqualified. The
 // `show_splash` entry point is wrapped below to inject the cache-derived tools dir and
 // the localized empty-text default.
-pub use loader_splash::{kill_spinner, notify, Splash, SplashLevel, SplashOpts, SpinnerHandle, TermBar};
+pub use loader_splash::{
+    kill_spinner, notify, SpinnerHandle, Splash, SplashLevel, SplashOpts, TermBar,
+};
 
 pub struct Mount {
     pub dest: PathBuf,
@@ -49,7 +51,13 @@ pub fn show_splash(opts: SplashOpts) -> Option<Splash> {
     let tools = cache_root().join("root").join("tools");
     if opts.text.is_empty() {
         let text = crate::i18n::t("starting-preparing", opts.brand);
-        return loader_splash::show_splash(SplashOpts { text: &text, ..opts }, &tools);
+        return loader_splash::show_splash(
+            SplashOpts {
+                text: &text,
+                ..opts
+            },
+            &tools,
+        );
     }
     loader_splash::show_splash(opts, &tools)
 }
@@ -108,10 +116,16 @@ fn manifest_is_ours(manifest: &Path) -> bool {
     if EXPECTED_PRODUCT.is_empty() {
         return true;
     }
-    let Ok(txt) = fs::read_to_string(manifest) else { return false };
+    let Ok(txt) = fs::read_to_string(manifest) else {
+        return false;
+    };
     let found = serde_json::from_str::<serde_json::Value>(&txt)
         .ok()
-        .and_then(|v| v.get("product").and_then(|p| p.as_str()).map(str::to_string));
+        .and_then(|v| {
+            v.get("product")
+                .and_then(|p| p.as_str())
+                .map(str::to_string)
+        });
     match found {
         Some(p) if p == EXPECTED_PRODUCT => true,
         other => {
@@ -203,7 +217,10 @@ pub fn maybe_run_in_fhs(exe: &Path, comp: Option<&Path>, spinner: &SpinnerHandle
     // Re-exec OURSELF as the FHS child: it re-enters the lifecycle with PLANAI_FHS_REEXEC=1
     // and walks Prepare → Stack → Teardown → Done while the host waits.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let reexec = [(std::ffi::OsString::from("PLANAI_FHS_REEXEC"), std::ffi::OsString::from("1"))];
+    let reexec = [(
+        std::ffi::OsString::from("PLANAI_FHS_REEXEC"),
+        std::ffi::OsString::from("1"),
+    )];
     fhs_run(comp, spinner, exe, &args, &reexec)
 }
 
@@ -259,7 +276,10 @@ fn fhs_run(
     args: &[std::ffi::OsString],
     envs: &[(std::ffi::OsString, std::ffi::OsString)],
 ) -> Option<i32> {
-    let wrapper = fs::read_to_string(comp.join("nixos-fhs.path")).ok()?.trim().to_string();
+    let wrapper = fs::read_to_string(comp.join("nixos-fhs.path"))
+        .ok()?
+        .trim()
+        .to_string();
     if wrapper.is_empty() {
         return None;
     }
@@ -292,8 +312,12 @@ fn fhs_run(
             Some(us) => {
                 log("NixOS FHS: FUSE mount failed — extracting helper store");
                 let ok = Command::new(&us)
-                    .args(["-f", "-no-progress", "-d"]).arg(&store_root).arg(&squashfs)
-                    .status().map(|s| s.success()).unwrap_or(false);
+                    .args(["-f", "-no-progress", "-d"])
+                    .arg(&store_root)
+                    .arg(&squashfs)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
                 if !ok {
                     log("NixOS FHS: extract failed — running bare");
                     return None;
@@ -304,18 +328,24 @@ fn fhs_run(
     }
     kill_spinner(spinner);
     let mode = fhs_store_mode(&bwrap);
-    log(&format!("NixOS FHS: entering sandbox (store provided via {mode})"));
+    log(&format!(
+        "NixOS FHS: entering sandbox (store provided via {mode})"
+    ));
     let mut cmd = Command::new(&bwrap);
     cmd.args(["--dev-bind", "/", "/"]);
     if mode == "overlay" {
-        cmd.arg("--overlay-src").arg(&store_root)
-            .arg("--overlay-src").arg("/nix/store")
-            .args(["--ro-overlay", "/nix/store"]);
+        cmd.arg("--overlay-src")
+            .arg(&store_root)
+            .arg("--overlay-src")
+            .arg("/nix/store")
+            .args(["--rw-overlay", "/nix/store"]);
     } else if let Ok(rd) = fs::read_dir(&store_root) {
         let mut names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
         names.sort();
         for name in names {
-            cmd.arg("--ro-bind").arg(store_root.join(&name)).arg(Path::new("/nix/store").join(&name));
+            cmd.arg("--ro-bind")
+                .arg(store_root.join(&name))
+                .arg(Path::new("/nix/store").join(&name));
         }
     }
     cmd.arg("--").arg(&wrapper).arg(program).args(args);
@@ -325,7 +355,9 @@ fn fhs_run(
     let code = match cmd.status() {
         Ok(s) => Some(s.code().unwrap_or(0)),
         Err(e) => {
-            log(&format!("NixOS FHS: bwrap spawn failed: {e} — running bare"));
+            log(&format!(
+                "NixOS FHS: bwrap spawn failed: {e} — running bare"
+            ));
             None
         }
     };
@@ -355,7 +387,11 @@ pub fn fhs_store_mode(bwrap: &Path) -> &'static str {
         .map(|o| o.status.success() && o.stdout == b"ok")
         .unwrap_or(false);
     let _ = fs::remove_dir_all(&probe);
-    if ok { "overlay" } else { "bind" }
+    if ok {
+        "overlay"
+    } else {
+        "bind"
+    }
 }
 
 /// Single-instance guard: exclusive advisory lock on a file in the cache root.
@@ -367,10 +403,18 @@ pub fn acquire_instance_lock() -> Result<std::fs::File, bool> {
     if let Some(p) = path.parent() {
         let _ = fs::create_dir_all(p);
     }
-    let file = match fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path) {
+    let file = match fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+    {
         Ok(f) => f,
         Err(e) => {
-            log(&format!("instance lock: cannot open {} ({e}) — skipping guard", path.display()));
+            log(&format!(
+                "instance lock: cannot open {} ({e}) — skipping guard",
+                path.display()
+            ));
             return Err(false);
         }
     };
@@ -394,7 +438,9 @@ pub fn acquire_run_lock(brand: &str) -> Option<std::fs::File> {
     match acquire_instance_lock() {
         Ok(f) => Some(f),
         Err(true) => {
-            log(&format!("another {brand} instance is already running — exiting"));
+            log(&format!(
+                "another {brand} instance is already running — exiting"
+            ));
             notify(brand, &crate::i18n::t("already-running", brand));
             std::process::exit(0);
         }
@@ -405,7 +451,9 @@ pub fn acquire_run_lock(brand: &str) -> Option<std::fs::File> {
 /// The prepared component tree (`PLANAI_RESOURCES`), where the mounted components
 /// (runtime/ ollama/ ow-assets/ …) live. Falls back to `dist` for dev layouts.
 pub fn resources_root() -> PathBuf {
-    std::env::var_os("PLANAI_RESOURCES").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dist"))
+    std::env::var_os("PLANAI_RESOURCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("dist"))
 }
 
 /// The writable USB-side root holding models/ + data/ (`PLANAI_PORTABLE_ROOT`); else
@@ -439,7 +487,10 @@ pub fn set_cache_dir_name(name: &str) {
 }
 
 fn cache_dir_name() -> &'static str {
-    CACHE_DIR_NAME.get().map(String::as_str).unwrap_or("plan-ai")
+    CACHE_DIR_NAME
+        .get()
+        .map(String::as_str)
+        .unwrap_or("plan-ai")
 }
 
 pub fn cache_root() -> PathBuf {
@@ -455,7 +506,8 @@ pub fn cache_root() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
     };
-    base.unwrap_or_else(std::env::temp_dir).join(cache_dir_name())
+    base.unwrap_or_else(std::env::temp_dir)
+        .join(cache_dir_name())
 }
 
 /// Flush filesystem write buffers to disk on exit, so data the stack wrote to the
@@ -472,10 +524,18 @@ pub fn flush_drive(brand: &str) {
     {
         // Flush the volume that holds the portable root (models/ + data/).
         let root = portable_root();
-        if let Some(drive) = root.to_str().map(|s| s.trim_start_matches(r"\\?\")).and_then(|s| s.chars().next()) {
+        if let Some(drive) = root
+            .to_str()
+            .map(|s| s.trim_start_matches(r"\\?\"))
+            .and_then(|s| s.chars().next())
+        {
             let _ = Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command",
-                       &format!("Write-VolumeCache -DriveLetter {drive}")])
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("Write-VolumeCache -DriveLetter {drive}"),
+                ])
                 .status();
         }
     }
@@ -487,7 +547,10 @@ pub fn flush_drive(brand: &str) {
 /// neither, so fall back to that well-known path and export it so resource resolvers
 /// work. None if nothing's mounted.
 pub fn ensure_resources() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("PLANAI_RESOURCES").map(PathBuf::from).filter(|p| p.exists()) {
+    if let Some(p) = std::env::var_os("PLANAI_RESOURCES")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+    {
         return Some(p);
     }
     let dist = cache_root().join("root").join("dist");
@@ -540,7 +603,10 @@ pub fn ensure_tool(dir: &Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
 }
 
 pub fn is_mountpoint(p: &Path) -> bool {
-    match (fs::metadata(p), p.parent().and_then(|pp| fs::metadata(pp).ok())) {
+    match (
+        fs::metadata(p),
+        p.parent().and_then(|pp| fs::metadata(pp).ok()),
+    ) {
         (Ok(a), Some(b)) => {
             #[cfg(unix)]
             {
@@ -558,7 +624,11 @@ pub fn find_fusermount() -> Option<String> {
     if let Ok(p) = std::env::var("FUSERMOUNT_PROG") {
         return Some(p);
     }
-    let mut dirs: Vec<String> = std::env::var("PATH").unwrap_or_default().split(':').map(String::from).collect();
+    let mut dirs: Vec<String> = std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(String::from)
+        .collect();
     dirs.extend(["/run/wrappers/bin", "/usr/bin", "/bin", "/usr/local/bin"].map(String::from));
     for name in ["fusermount3", "fusermount"] {
         for d in &dirs {
@@ -576,17 +646,36 @@ pub fn detach_stale_mount(dest: &Path) {
     if !is_mountpoint(dest) {
         return;
     }
-    log(&format!("{}: stale mount from a prior run — detaching before remount", dest.display()));
+    log(&format!(
+        "{}: stale mount from a prior run — detaching before remount",
+        dest.display()
+    ));
     #[cfg(target_os = "macos")]
     {
-        if !Command::new("hdiutil").arg("detach").arg(dest).status().map(|s| s.success()).unwrap_or(false) {
-            let _ = Command::new("hdiutil").arg("detach").arg("-force").arg(dest).status();
+        if !Command::new("hdiutil")
+            .arg("detach")
+            .arg(dest)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            let _ = Command::new("hdiutil")
+                .arg("detach")
+                .arg("-force")
+                .arg(dest)
+                .status();
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let fm = find_fusermount().unwrap_or_else(|| "fusermount".into());
-        if !Command::new(&fm).arg("-u").arg(dest).status().map(|s| s.success()).unwrap_or(false) {
+        if !Command::new(&fm)
+            .arg("-u")
+            .arg(dest)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
             let _ = Command::new(&fm).arg("-uz").arg(dest).status();
         }
     }
@@ -597,8 +686,13 @@ pub fn detach_stale_mount(dest: &Path) {
 /// component in place of the pooled one — generic "replace this component with this
 /// folder", over every mounted slot (runtime / ollama / app / usbd / hermes / …).
 pub fn override_dir(slot: &str) -> Option<PathBuf> {
-    let key = format!("PLANAI_OVERRIDE_{}", slot.to_ascii_uppercase().replace('-', "_"));
-    std::env::var_os(key).map(PathBuf::from).filter(|p| p.is_dir())
+    let key = format!(
+        "PLANAI_OVERRIDE_{}",
+        slot.to_ascii_uppercase().replace('-', "_")
+    );
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
 }
 
 /// Apply `--with <slot>=<dir>` dev overrides to the process env: each becomes a
@@ -610,8 +704,13 @@ pub fn apply_slot_overrides(specs: &[String]) -> Result<(), String> {
         let Some((name, dir)) = spec.split_once('=') else {
             return Err(format!("--with: expected <slot>=<dir>, got {spec}"));
         };
-        let key = format!("PLANAI_OVERRIDE_{}", name.to_ascii_uppercase().replace('-', "_"));
-        let p = Path::new(dir).canonicalize().unwrap_or_else(|_| PathBuf::from(dir));
+        let key = format!(
+            "PLANAI_OVERRIDE_{}",
+            name.to_ascii_uppercase().replace('-', "_")
+        );
+        let p = Path::new(dir)
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(dir));
         log(&format!("dev override: {key}={}", p.display()));
         std::env::set_var(&key, &p);
     }
@@ -636,14 +735,25 @@ pub fn link_override(dir: &Path, dest: &Path) -> std::io::Result<MountKind> {
             std::os::windows::fs::symlink_dir(dir, dest).or_else(|_| copy_dir(dir, dest))?;
         }
     }
-    log(&format!("{}: dev override — {} (used in place)", dest.display(), dir.display()));
+    log(&format!(
+        "{}: dev override — {} (used in place)",
+        dest.display(),
+        dir.display()
+    ));
     Ok(MountKind::None)
 }
 
 /// `provide()`, unless a dev override dir is set for `slot` (`PLANAI_OVERRIDE_<slot>`,
 /// e.g. via `--with <slot>=<dir>`) — then link that local folder in place instead.
 /// Generic "replace this component with this folder"; used by a consumer's mount loop.
-pub fn provide_or_override(comp: &Path, base: &str, dest: &Path, slot: &str, tools_dir: &Path, force_extract: bool) -> std::io::Result<MountKind> {
+pub fn provide_or_override(
+    comp: &Path,
+    base: &str,
+    dest: &Path,
+    slot: &str,
+    tools_dir: &Path,
+    force_extract: bool,
+) -> std::io::Result<MountKind> {
     match override_dir(slot) {
         Some(dir) => link_override(&dir, dest),
         None => provide(comp, base, dest, tools_dir, force_extract),
@@ -675,11 +785,19 @@ fn make_junction(dest: &Path, src: &Path) -> bool {
 /// up read-only. The version `tag` is a cheap fingerprint of the squashfs (size +
 /// mtime) — extraction is skipped when that version is already unpacked.
 #[cfg(unix)]
-fn extract_versioned(base: &str, squashfs: &Path, dest: &Path, tools_dir: &Path) -> std::io::Result<MountKind> {
+fn extract_versioned(
+    base: &str,
+    squashfs: &Path,
+    dest: &Path,
+    tools_dir: &Path,
+) -> std::io::Result<MountKind> {
     let us = ensure_tool(tools_dir, "unsquashfs", UNSQUASHFS)
         .ok_or_else(|| std::io::Error::other("no unsquashfs available"))?;
     let tag = version_tag(squashfs);
-    let slots = dest.parent().map(|p| p.join(".slots")).unwrap_or_else(|| PathBuf::from(".slots"));
+    let slots = dest
+        .parent()
+        .map(|p| p.join(".slots"))
+        .unwrap_or_else(|| PathBuf::from(".slots"));
     let vdir = slots.join(format!("{base}-{tag}"));
     let marker = vdir.join(".extracted"); // written only after a full, successful extract
 
@@ -753,13 +871,21 @@ fn gc_old_versions(slots: &Path, base: &str, keep_tag: &str) {
 }
 
 /// Make a component available at `dest`. Returns how it was provided (for teardown).
-pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_extract: bool) -> std::io::Result<MountKind> {
+pub fn provide(
+    comp: &Path,
+    base: &str,
+    dest: &Path,
+    tools_dir: &Path,
+    force_extract: bool,
+) -> std::io::Result<MountKind> {
     #[cfg(target_os = "windows")]
     {
         let dir = comp.join(base);
         if dir.is_dir() {
             let _ = fs::remove_dir_all(dest);
-            if let Some(parent) = dest.parent() { let _ = fs::create_dir_all(parent); }
+            if let Some(parent) = dest.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             let junction = make_junction(dest, &dir);
             if junction {
                 log(&format!("{base}: directory junction (used in place)"));
@@ -776,7 +902,11 @@ pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_ext
     // before the mountpoint logic below (remove_dir_all chokes on a symlinked dir,
     // and squashfuse needs a real empty dir to mount onto).
     #[cfg(unix)]
-    if dest.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+    if dest
+        .symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
         let _ = fs::remove_file(dest);
     }
     let squashfs = comp.join(format!("{base}.squashfs"));
@@ -846,7 +976,10 @@ pub fn provide(comp: &Path, base: &str, dest: &Path, tools_dir: &Path, force_ext
         }
         return Err(std::io::Error::other("hdiutil attach failed"));
     }
-    Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("component {base} not found")))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("component {base} not found"),
+    ))
 }
 
 #[allow(dead_code)] // used only on windows (dir-in-place fallback)
@@ -884,7 +1017,10 @@ mod override_tests {
         assert_eq!(override_dir("ow-assets").as_deref(), Some(src.as_path()));
         assert!(override_dir("missing").is_none());
         std::env::set_var("PLANAI_OVERRIDE_NOPE", "/no/such/dir");
-        assert!(override_dir("nope").is_none(), "non-dir override is ignored");
+        assert!(
+            override_dir("nope").is_none(),
+            "non-dir override is ignored"
+        );
 
         // link_override: the dir is reachable at dest (in place), teardown is a no-op.
         let dest = base.join("dist").join("ow-assets");

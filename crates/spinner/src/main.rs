@@ -152,7 +152,11 @@ struct App {
 
 fn main() -> std::process::ExitCode {
     let args = Args::parse();
-    let shared = Arc::new(Mutex::new(Shared { frac: 0.0, label: args.text.clone(), closed: false }));
+    let shared = Arc::new(Mutex::new(Shared {
+        frac: 0.0,
+        label: args.text.clone(),
+        closed: false,
+    }));
 
     let event_loop = match EventLoop::new() {
         Ok(e) => e,
@@ -203,7 +207,10 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
         if app.frames >= 1 {
-            println!("plan-ai-spinner: selftest ok ({} frames rendered)", app.frames);
+            println!(
+                "plan-ai-spinner: selftest ok ({} frames rendered)",
+                app.frames
+            );
             return std::process::ExitCode::SUCCESS;
         }
         eprintln!("plan-ai-spinner: selftest FAILED — window opened but never rendered");
@@ -236,7 +243,9 @@ impl App {
         };
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
-        let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else { return };
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else {
+            return;
+        };
         if surface.resize(nw, nh).is_err() {
             return;
         }
@@ -244,7 +253,11 @@ impl App {
             Ok(b) => b,
             Err(_) => return,
         };
-        let (frac, label) = self.shared.lock().map(|s| (s.frac, s.label.clone())).unwrap_or((0.0, String::new()));
+        let (frac, label) = self
+            .shared
+            .lock()
+            .map(|s| (s.frac, s.label.clone()))
+            .unwrap_or((0.0, String::new()));
         // Ease the drawn fraction toward the reported target (~15%/frame), snapping when
         // within half a percent so it settles cleanly. about_to_wait keeps redrawing each
         // ~33ms tick, so the bar animates between steps instead of jumping. ponytail: fixed
@@ -258,7 +271,11 @@ impl App {
         for px in buf.iter_mut() {
             *px = CANVAS;
         }
-        let mut fb = Frame { buf: &mut buf, w, h };
+        let mut fb = Frame {
+            buf: &mut buf,
+            w,
+            h,
+        };
         // In preview mode the active mode + label come from the elapsed phase;
         // otherwise from the flags. One place decides, so the draw arms stay shared.
         let (mode, label) = if self.show_all_modes {
@@ -273,18 +290,29 @@ impl App {
         // Wrap the label up front: message mode needs its height to centre the
         // badge + text as one group; spinner/progress just drop it under the graphic.
         let lbl_px = 15.0 * scale;
-        let lbl_line_h = self.font.horizontal_line_metrics(lbl_px).map(|m| m.new_line_size).unwrap_or(lbl_px * 1.3);
+        let lbl_line_h = self
+            .font
+            .horizontal_line_metrics(lbl_px)
+            .map(|m| m.new_line_size)
+            .unwrap_or(lbl_px * 1.3);
         let lines: Vec<String> = if label.is_empty() {
             Vec::new()
         } else {
             let max_w = w as f32 - 24.0 * scale; // 12px side margins
-            // Cap lines to the lower-2/3 of the window so wrapping can't overflow.
+                                                 // Cap lines to the lower-2/3 of the window so wrapping can't overflow.
             let max_lines = (((h as f32 * 0.66) / lbl_line_h).floor() as usize).max(1);
             wrap_text(&self.font, lbl_px, &label, max_w, max_lines)
         };
         let draw_label = |fb: &mut Frame, font: &fontdue::Font, top: i32| {
             for (i, line) in lines.iter().enumerate() {
-                draw_text_centered(fb, font, lbl_px, line, top + (i as f32 * lbl_line_h) as i32, TEXT);
+                draw_text_centered(
+                    fb,
+                    font,
+                    lbl_px,
+                    line,
+                    top + (i as f32 * lbl_line_h) as i32,
+                    TEXT,
+                );
             }
         };
         match mode {
@@ -292,7 +320,13 @@ impl App {
             // its own radius accounted for by centring on that point), so switching
             // modes doesn't shift the graphic. The label stays at the same bottom
             // band for EVERY mode, so messages read consistently.
-            Mode::Level(level) => draw_symbol(&mut fb, &self.font, scale, level, (h as f32 * GRAPHIC_CY) as i32),
+            Mode::Level(level) => draw_symbol(
+                &mut fb,
+                &self.font,
+                scale,
+                level,
+                (h as f32 * GRAPHIC_CY) as i32,
+            ),
             Mode::Progress(f) => draw_progress(&mut fb, &self.font, scale, f),
             Mode::Spinner => draw_spinner(&mut fb, scale, self.started.elapsed().as_secs_f32()),
         }
@@ -346,7 +380,9 @@ impl ApplicationHandler for App {
         }
         // Centre on the monitor the window landed on (else the primary one): place its
         // top-left at monitor_origin + (monitor_size - window_size) / 2.
-        let monitor = window.current_monitor().or_else(|| event_loop.primary_monitor());
+        let monitor = window
+            .current_monitor()
+            .or_else(|| event_loop.primary_monitor());
         if let Some(mon) = monitor {
             let ms = mon.size();
             let mp = mon.position();
@@ -394,7 +430,11 @@ impl ApplicationHandler for App {
 /// zenity-style protocol; without it (`--watch-stdin`) content is ignored — the
 /// thread exists purely to detect EOF. Either way EOF means the launcher closed
 /// the pipe (or died), which closes the window.
-fn spawn_stdin_reader(shared: Arc<Mutex<Shared>>, proxy: winit::event_loop::EventLoopProxy<()>, interpret: bool) {
+fn spawn_stdin_reader(
+    shared: Arc<Mutex<Shared>>,
+    proxy: winit::event_loop::EventLoopProxy<()>,
+    interpret: bool,
+) {
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
@@ -444,12 +484,21 @@ fn round_corners(window: &Window) {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         #[link(name = "dwmapi")]
         extern "system" {
-            fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const core::ffi::c_void, size: u32) -> i32;
+            fn DwmSetWindowAttribute(
+                hwnd: isize,
+                attr: u32,
+                value: *const core::ffi::c_void,
+                size: u32,
+            ) -> i32;
         }
         const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
         const DWMWCP_ROUND: i32 = 2;
-        let Ok(handle) = window.window_handle() else { return };
-        let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else {
+            return;
+        };
         let pref = DWMWCP_ROUND;
         unsafe {
             DwmSetWindowAttribute(
@@ -465,8 +514,12 @@ fn round_corners(window: &Window) {
         use objc2::runtime::AnyObject;
         use objc2::{class, msg_send};
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Ok(handle) = window.window_handle() else { return };
-        let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+            return;
+        };
         let view = h.ns_view.as_ptr() as *mut AnyObject;
         unsafe {
             let _: () = msg_send![view, setWantsLayer: true];
@@ -490,7 +543,9 @@ fn round_corners(window: &Window) {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use x11rb::protocol::shape::{self, ConnectionExt as _};
         use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
-        let Ok(handle) = window.window_handle() else { return };
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
         let wid = match handle.as_raw() {
             RawWindowHandle::Xlib(h) => h.window as u32,
             RawWindowHandle::Xcb(h) => h.window.get(),
@@ -498,7 +553,9 @@ fn round_corners(window: &Window) {
         };
         let size = window.inner_size(); // physical px, like the shape region
         let (w, h) = (size.width, size.height);
-        let r = ((CORNER_RADIUS * window.scale_factor()).round() as u32).min(w / 2).min(h / 2);
+        let r = ((CORNER_RADIUS * window.scale_factor()).round() as u32)
+            .min(w / 2)
+            .min(h / 2);
         if r == 0 || w == 0 || h == 0 {
             return;
         }
@@ -514,11 +571,28 @@ fn round_corners(window: &Window) {
         for y in 0..r {
             let i = inset(y);
             let width = (w as i32 - 2 * i).max(0) as u16;
-            rects.push(Rectangle { x: i as i16, y: y as i16, width, height: 1 });
-            rects.push(Rectangle { x: i as i16, y: (h - 1 - y) as i16, width, height: 1 });
+            rects.push(Rectangle {
+                x: i as i16,
+                y: y as i16,
+                width,
+                height: 1,
+            });
+            rects.push(Rectangle {
+                x: i as i16,
+                y: (h - 1 - y) as i16,
+                width,
+                height: 1,
+            });
         }
-        rects.push(Rectangle { x: 0, y: r as i16, width: w as u16, height: (h - 2 * r) as u16 });
-        let Ok((conn, _)) = x11rb::connect(None) else { return };
+        rects.push(Rectangle {
+            x: 0,
+            y: r as i16,
+            width: w as u16,
+            height: (h - 2 * r) as u16,
+        });
+        let Ok((conn, _)) = x11rb::connect(None) else {
+            return;
+        };
         let _ = conn.shape_rectangles(
             shape::SO::SET,
             shape::SK::BOUNDING,
@@ -599,7 +673,12 @@ impl Frame<'_> {
         let steps = len.ceil() as i32;
         for s in 0..=steps {
             let t = s as f32 / steps as f32;
-            self.fill_disc((x0 + dx * t).round() as i32, (y0 + dy * t).round() as i32, r, color);
+            self.fill_disc(
+                (x0 + dx * t).round() as i32,
+                (y0 + dy * t).round() as i32,
+                r,
+                color,
+            );
         }
     }
 }
@@ -621,7 +700,14 @@ fn draw_spinner(fb: &mut Frame, scale: f32, t: f32) {
         let d = (head - i as f32).rem_euclid(SPOKES as f32) / SPOKES as f32; // 0 = head … 1 = far trail
         let bright = (1.0 - d).powf(1.5);
         let color = rgb(lerp(TRACK, BRAND, bright));
-        fb.fill_line(cx + c * inner, cy + s * inner, cx + c * outer, cy + s * outer, thick, color);
+        fb.fill_line(
+            cx + c * inner,
+            cy + s * inner,
+            cx + c * outer,
+            cy + s * outer,
+            thick,
+            color,
+        );
     }
 }
 
@@ -660,7 +746,15 @@ fn draw_symbol(fb: &mut Frame, font: &fontdue::Font, scale: f32, level: Level, c
 }
 
 /// Draw a single glyph with its rasterized bitmap box centred on `(cx, cy)`.
-fn draw_glyph_centered(fb: &mut Frame, font: &fontdue::Font, px: f32, ch: char, cx: i32, cy: i32, color: (u8, u8, u8)) {
+fn draw_glyph_centered(
+    fb: &mut Frame,
+    font: &fontdue::Font,
+    px: f32,
+    ch: char,
+    cx: i32,
+    cy: i32,
+    color: (u8, u8, u8),
+) {
     let (m, bitmap) = font.rasterize(ch, px.max(6.0));
     let gx = cx - m.width as i32 / 2;
     let gy = cy - m.height as i32 / 2;
@@ -682,24 +776,43 @@ fn draw_progress(fb: &mut Frame, font: &fontdue::Font, scale: f32, frac: f32) {
     let fill = (bw as f32 * frac) as i32;
     fb.fill_rect(x, y, fill, bh, rgb(BRAND));
     let pct = format!("{}%", (frac * 100.0).round() as i32);
-    draw_text_centered(fb, font, 16.0 * scale, &pct, y + bh + (12.0 * scale) as i32, TEXT);
+    draw_text_centered(
+        fb,
+        font,
+        16.0 * scale,
+        &pct,
+        y + bh + (12.0 * scale) as i32,
+        TEXT,
+    );
 }
 
 /// Total horizontal advance of `text` at size `px` — the width the rasterizer
 /// will actually use (kerning-free, same as `draw_text_centered`'s layout).
 fn text_width(font: &fontdue::Font, px: f32, text: &str) -> f32 {
-    text.chars().map(|c| font.metrics(c, px).advance_width).sum()
+    text.chars()
+        .map(|c| font.metrics(c, px).advance_width)
+        .sum()
 }
 
 /// Greedy word-wrap of `text` to at most `max_w` px per line at size `px`: words
 /// are packed while they fit; a single word wider than the line is hard-broken.
 /// Returns at most `max_lines` lines — when the text is longer, the last kept
 /// line is ellipsized (`…`) and re-trimmed until it fits.
-fn wrap_text(font: &fontdue::Font, px: f32, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+fn wrap_text(
+    font: &fontdue::Font,
+    px: f32,
+    text: &str,
+    max_w: f32,
+    max_lines: usize,
+) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in text.split_whitespace() {
-        let candidate = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        let candidate = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
         if text_width(font, px, &candidate) <= max_w {
             cur = candidate;
             continue;
@@ -736,11 +849,21 @@ fn wrap_text(font: &fontdue::Font, px: f32, text: &str, max_w: f32, max_lines: u
 /// Render anti-aliased text from the embedded sans-serif font, horizontally centred,
 /// with its top at `top_y`. `px` is the pixel height; coverage is alpha-blended over
 /// whatever's already drawn.
-fn draw_text_centered(fb: &mut Frame, font: &fontdue::Font, px: f32, text: &str, top_y: i32, color: (u8, u8, u8)) {
+fn draw_text_centered(
+    fb: &mut Frame,
+    font: &fontdue::Font,
+    px: f32,
+    text: &str,
+    top_y: i32,
+    color: (u8, u8, u8),
+) {
     let px = px.max(6.0);
     // Total advance for horizontal centring.
     let total_w = text_width(font, px, text);
-    let ascent = font.horizontal_line_metrics(px).map(|m| m.ascent).unwrap_or(px);
+    let ascent = font
+        .horizontal_line_metrics(px)
+        .map(|m| m.ascent)
+        .unwrap_or(px);
     let baseline = top_y + ascent.round() as i32;
     let mut pen_x = fb.w as f32 / 2.0 - total_w / 2.0;
     for ch in text.chars() {
@@ -761,7 +884,8 @@ mod tests {
     use super::*;
 
     fn font() -> fontdue::Font {
-        fontdue::Font::from_bytes(FONT_TTF, fontdue::FontSettings::default()).expect("embedded font")
+        fontdue::Font::from_bytes(FONT_TTF, fontdue::FontSettings::default())
+            .expect("embedded font")
     }
 
     #[test]
@@ -798,7 +922,10 @@ mod tests {
         let lines = wrap_text(&f, 15.0, text, max_w, 10);
         assert!(lines.len() > 1, "expected a hard break, got {lines:?}");
         for line in &lines {
-            assert!(text_width(&f, 15.0, line) <= max_w, "line wider than {max_w}px: {line:?}");
+            assert!(
+                text_width(&f, 15.0, line) <= max_w,
+                "line wider than {max_w}px: {line:?}"
+            );
         }
         assert_eq!(lines.concat(), text, "hard break must not lose characters");
     }
@@ -810,7 +937,14 @@ mod tests {
         let max_w = 200.0;
         let lines = wrap_text(&f, 15.0, text, max_w, 2);
         assert_eq!(lines.len(), 2);
-        assert!(lines[1].ends_with('…'), "last line not ellipsized: {:?}", lines[1]);
-        assert!(text_width(&f, 15.0, &lines[1]) <= max_w, "ellipsized line still too wide");
+        assert!(
+            lines[1].ends_with('…'),
+            "last line not ellipsized: {:?}",
+            lines[1]
+        );
+        assert!(
+            text_width(&f, 15.0, &lines[1]) <= max_w,
+            "ellipsized line still too wide"
+        );
     }
 }

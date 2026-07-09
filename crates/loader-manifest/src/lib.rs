@@ -104,7 +104,6 @@ impl ClassifyTable {
         }
         v
     }
-
 }
 
 /// The platform this binary runs on, in manifest terms: an OS+arch *target* key
@@ -139,9 +138,12 @@ include!(concat!(env!("OUT_DIR"), "/features.rs"));
 
 /// The feature set a drive starts with (every default-on feature).
 pub fn default_features() -> Vec<String> {
-    KNOWN_FEATURES.iter().filter(|(_, on)| *on).map(|(n, _)| n.to_string()).collect()
+    KNOWN_FEATURES
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(n, _)| n.to_string())
+        .collect()
 }
-
 
 /// A manifest entry: a file, a directory, or a zip-component in the drive layout,
 /// tagged with the platform(s) that need it.
@@ -188,8 +190,14 @@ impl Entry {
     /// feature, that feature must be enabled.
     pub fn wanted_by(&self, sel: &Selection) -> bool {
         let plat = self.platforms.iter().any(|p| p == "all")
-            || self.platforms.iter().any(|p| sel.platforms.iter().any(|k| k == p));
-        let feat = self.feature.as_ref().is_none_or(|f| sel.features.iter().any(|x| x == f));
+            || self
+                .platforms
+                .iter()
+                .any(|p| sel.platforms.iter().any(|k| k == p));
+        let feat = self
+            .feature
+            .as_ref()
+            .is_none_or(|f| sel.features.iter().any(|x| x == f));
         plat && feat
     }
 }
@@ -206,11 +214,17 @@ pub struct Selection {
 
 impl Selection {
     pub fn new(platforms: Vec<String>, features: Vec<String>) -> Self {
-        Selection { platforms, features }
+        Selection {
+            platforms,
+            features,
+        }
     }
     /// The bootstrap selection for a fresh drive: just this platform + defaults.
     pub fn current_platform_default() -> Self {
-        Selection { platforms: vec![current_platform().to_string()], features: default_features() }
+        Selection {
+            platforms: vec![current_platform().to_string()],
+            features: default_features(),
+        }
     }
 }
 
@@ -240,7 +254,6 @@ impl Manifest {
     }
 }
 
-
 /// Reject paths that escape the drive root or touch user data — used by both the
 /// generator (defensive) and the updater (security: never delete/overwrite these).
 pub fn is_safe_path(rel: &str) -> bool {
@@ -255,7 +268,10 @@ pub fn is_safe_path(rel: &str) -> bool {
 pub fn is_excluded(rel: &str) -> bool {
     let first = rel.split('/').next().unwrap_or("");
     matches!(first, "models" | "data")
-        || matches!(rel, "update.json" | "platforms.json" | ".update-applying.json")
+        || matches!(
+            rel,
+            "update.json" | "platforms.json" | ".update-applying.json"
+        )
 }
 
 /// Streamed sha256 of a file, lowercase hex.
@@ -288,15 +304,23 @@ fn hex(bytes: &[u8]) -> String {
 /// Files not listed are core (feature = None).
 fn load_feature_map(root: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Ok(groups) = std::fs::read_dir(root.join("components")) else { return map };
+    let Ok(groups) = std::fs::read_dir(root.join("components")) else {
+        return map;
+    };
     for g in groups.flatten() {
         if !g.path().is_dir() {
             continue;
         }
         let group = g.file_name().to_string_lossy().replace('\\', "/");
-        let Ok(txt) = std::fs::read_to_string(g.path().join("manifest.json")) else { continue };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else { continue };
-        let Some(feats) = v.get("features").and_then(|f| f.as_object()) else { continue };
+        let Ok(txt) = std::fs::read_to_string(g.path().join("manifest.json")) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else {
+            continue;
+        };
+        let Some(feats) = v.get("features").and_then(|f| f.as_object()) else {
+            continue;
+        };
         for (file, feat) in feats {
             if let Some(feat) = feat.as_str() {
                 map.insert(format!("components/{group}/{file}"), feat.to_string());
@@ -311,7 +335,15 @@ fn load_feature_map(root: &Path) -> HashMap<String, String> {
 /// `table` (its `[manifest.classify]`) drives per-entry **platform** tagging. Per-entry
 /// **feature** tagging is read authoritatively from the component group manifests
 /// (see [`load_feature_map`]) — never guessed from basenames.
-pub fn generate(root: &Path, product: &str, version: &str, commit: &str, update_url: &str, built_at: &str, table: &ClassifyTable) -> io::Result<Manifest> {
+pub fn generate(
+    root: &Path,
+    product: &str,
+    version: &str,
+    commit: &str,
+    update_url: &str,
+    built_at: &str,
+    table: &ClassifyTable,
+) -> io::Result<Manifest> {
     let mut files = Vec::new();
     let features = load_feature_map(root);
     walk(root, root, &mut files, table, &features)?;
@@ -327,7 +359,13 @@ pub fn generate(root: &Path, product: &str, version: &str, commit: &str, update_
     })
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>, table: &ClassifyTable, features: &HashMap<String, String>) -> io::Result<()> {
+fn walk(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<Entry>,
+    table: &ClassifyTable,
+    features: &HashMap<String, String>,
+) -> io::Result<()> {
     let mut ents: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     ents.sort_by_key(|e| e.file_name());
     for e in ents {
@@ -337,7 +375,11 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>, table: &ClassifyTable, fe
             Ok(m) => m,
             Err(_) => continue,
         };
-        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if is_excluded(&rel) {
             continue;
         }
@@ -347,7 +389,16 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>, table: &ClassifyTable, fe
         // listed are core (None).
         let feature = features.get(&rel).cloned();
         if md.is_dir() {
-            out.push(Entry { path: rel, kind: "dir".into(), sha256: None, size: None, exec: false, platforms, target: None, feature });
+            out.push(Entry {
+                path: rel,
+                kind: "dir".into(),
+                sha256: None,
+                size: None,
+                exec: false,
+                platforms,
+                target: None,
+                feature,
+            });
             walk(root, &path, out, table, features)?;
         } else {
             // A `.zip` is a zip-component: a single archive the launcher unpacks into
@@ -452,11 +503,17 @@ mod tests {
     /// manifest tags it — no basename guessing. The feature-gating tests use this
     /// with the REAL drive paths (target in the dir, plain basename).
     fn feat(path: &str, sha: &str, plats: &[&str], feature: &str) -> Entry {
-        Entry { feature: Some(feature.into()), ..file(path, sha, plats) }
+        Entry {
+            feature: Some(feature.into()),
+            ..file(path, sha, plats)
+        }
     }
 
     fn sel(plats: &[&str]) -> Selection {
-        Selection::new(plats.iter().map(|s| s.to_string()).collect(), default_features())
+        Selection::new(
+            plats.iter().map(|s| s.to_string()).collect(),
+            default_features(),
+        )
     }
 
     fn sel_feat(plats: &[&str], feats: &[&str]) -> Selection {
@@ -472,9 +529,15 @@ mod tests {
         assert_eq!(classify("plan-ai.dmg"), vec!["mac-arm64"]);
         assert_eq!(classify("plan-ai.linux-x64.exe"), vec!["linux-x64"]);
         assert_eq!(classify("plan-ai.linux-arm64.exe"), vec!["linux-arm64"]);
-        assert_eq!(classify("tools/squashfuse_ll"), vec!["linux-x64", "linux-arm64"]);
+        assert_eq!(
+            classify("tools/squashfuse_ll"),
+            vec!["linux-x64", "linux-arm64"]
+        );
         // ungrouped substring fallback: a bare OS expands to both of its arches
-        assert_eq!(classify("components/nixos-fhs.closure"), vec!["linux-x64", "linux-arm64"]);
+        assert_eq!(
+            classify("components/nixos-fhs.closure"),
+            vec!["linux-x64", "linux-arm64"]
+        );
         assert_eq!(classify("components/ow-assets.squashfs"), vec!["all"]);
     }
 
@@ -483,15 +546,39 @@ mod tests {
         // Everything under components/<target>/ is tagged to that target by the group
         // segment — incl. files the substring heuristic would miss (ow-assets, the
         // group's manifest.json) or mis-tag. Two linux arches stay distinct.
-        assert_eq!(classify("components/linux-x64/runtime-linux-x64.squashfs"), vec!["linux-x64"]);
-        assert_eq!(classify("components/linux-arm64/runtime-linux-arm64.squashfs"), vec!["linux-arm64"]);
-        assert_eq!(classify("components/linux-arm64/nixos-fhs.closure"), vec!["linux-arm64"]);
-        assert_eq!(classify("components/linux-x64/ow-assets.squashfs"), vec!["linux-x64"]);
-        assert_eq!(classify("components/linux-arm64/manifest.json"), vec!["linux-arm64"]);
+        assert_eq!(
+            classify("components/linux-x64/runtime-linux-x64.squashfs"),
+            vec!["linux-x64"]
+        );
+        assert_eq!(
+            classify("components/linux-arm64/runtime-linux-arm64.squashfs"),
+            vec!["linux-arm64"]
+        );
+        assert_eq!(
+            classify("components/linux-arm64/nixos-fhs.closure"),
+            vec!["linux-arm64"]
+        );
+        assert_eq!(
+            classify("components/linux-x64/ow-assets.squashfs"),
+            vec!["linux-x64"]
+        );
+        assert_eq!(
+            classify("components/linux-arm64/manifest.json"),
+            vec!["linux-arm64"]
+        );
         assert_eq!(classify("components/win-x64/app-win-x64"), vec!["win-x64"]);
-        assert_eq!(classify("components/win-x64/manifest.json"), vec!["win-x64"]);
-        assert_eq!(classify("components/mac-arm64/ow-assets.dmg"), vec!["mac-arm64"]);
-        assert_eq!(classify("components/mac-arm64/manifest.json"), vec!["mac-arm64"]);
+        assert_eq!(
+            classify("components/win-x64/manifest.json"),
+            vec!["win-x64"]
+        );
+        assert_eq!(
+            classify("components/mac-arm64/ow-assets.dmg"),
+            vec!["mac-arm64"]
+        );
+        assert_eq!(
+            classify("components/mac-arm64/manifest.json"),
+            vec!["mac-arm64"]
+        );
     }
 
     #[test]
@@ -506,7 +593,15 @@ mod tests {
     }
 
     fn manifest(files: Vec<Entry>) -> Manifest {
-        Manifest { schema: 1, product: "p".into(), version: "1".into(), commit: "c".into(), built_at: String::new(), update_url: String::new(), files }
+        Manifest {
+            schema: 1,
+            product: "p".into(),
+            version: "1".into(),
+            commit: "c".into(),
+            built_at: String::new(),
+            update_url: String::new(),
+            files,
+        }
     }
 
     #[test]
@@ -549,20 +644,39 @@ mod tests {
 
     #[test]
     fn zip_entry_downloads_when_changed_and_carries_target() {
-        let local = manifest(vec![zip("components/win-x64/runtime-win-x64.zip", "old", &["win-x64"])]);
-        let remote = manifest(vec![zip("components/win-x64/runtime-win-x64.zip", "new", &["win-x64"])]);
+        let local = manifest(vec![zip(
+            "components/win-x64/runtime-win-x64.zip",
+            "old",
+            &["win-x64"],
+        )]);
+        let remote = manifest(vec![zip(
+            "components/win-x64/runtime-win-x64.zip",
+            "new",
+            &["win-x64"],
+        )]);
         let plan = diff(Some(&local), &remote, &sel(&["win-x64"]));
         assert_eq!(plan.to_download.len(), 1);
         let e = &plan.to_download[0];
         assert!(e.is_zip());
-        assert_eq!(e.target.as_deref(), Some("components/win-x64/runtime-win-x64"));
+        assert_eq!(
+            e.target.as_deref(),
+            Some("components/win-x64/runtime-win-x64")
+        );
         assert!(plan.to_wipe_dirs.is_empty()); // a changed zip wipes its target on apply, not via to_wipe_dirs
     }
 
     #[test]
     fn zip_entry_unchanged_is_skipped() {
-        let local = manifest(vec![zip("components/win-x64/app-win-x64.zip", "same", &["win-x64"])]);
-        let remote = manifest(vec![zip("components/win-x64/app-win-x64.zip", "same", &["win-x64"])]);
+        let local = manifest(vec![zip(
+            "components/win-x64/app-win-x64.zip",
+            "same",
+            &["win-x64"],
+        )]);
+        let remote = manifest(vec![zip(
+            "components/win-x64/app-win-x64.zip",
+            "same",
+            &["win-x64"],
+        )]);
         let plan = diff(Some(&local), &remote, &sel(&["win-x64"]));
         assert!(plan.to_download.is_empty());
         assert!(plan.to_wipe_dirs.is_empty());
@@ -584,13 +698,22 @@ mod tests {
         let plan = diff(Some(&local), &remote, &sel(&["linux-x64"]));
         assert!(plan.to_download.is_empty());
         assert!(plan.to_delete.is_empty());
-        assert_eq!(plan.to_wipe_dirs, vec!["components/win-x64/runtime-win-x64".to_string()]);
+        assert_eq!(
+            plan.to_wipe_dirs,
+            vec!["components/win-x64/runtime-win-x64".to_string()]
+        );
     }
 
     #[test]
     fn classify_zip_component_by_group() {
-        assert_eq!(classify("components/win-x64/runtime-win-x64.zip"), vec!["win-x64"]);
-        assert_eq!(classify("components/win-x64/app-win-x64.zip"), vec!["win-x64"]);
+        assert_eq!(
+            classify("components/win-x64/runtime-win-x64.zip"),
+            vec!["win-x64"]
+        );
+        assert_eq!(
+            classify("components/win-x64/app-win-x64.zip"),
+            vec!["win-x64"]
+        );
     }
 
     #[test]
@@ -602,7 +725,12 @@ mod tests {
         fs::create_dir_all(&grp).unwrap();
         // Renamed plain basenames (target in the DIR) — exactly what basename
         // prefix-guessing silently missed, shipping hermes to everyone.
-        for f in ["hermes.squashfs", "hermes-webui.squashfs", "runtime-linux-x64.squashfs", "ollama-linux-amd64.squashfs"] {
+        for f in [
+            "hermes.squashfs",
+            "hermes-webui.squashfs",
+            "runtime-linux-x64.squashfs",
+            "ollama-linux-amd64.squashfs",
+        ] {
             fs::write(grp.join(f), b"x").unwrap();
         }
         fs::write(
@@ -611,13 +739,39 @@ mod tests {
         )
         .unwrap();
 
-        let m = generate(&root, "p", "1", "c", "http://u", "t", &ClassifyTable::plan_ai_default()).unwrap();
-        let feat = |p: &str| m.files.iter().find(|e| e.path == p).and_then(|e| e.feature.clone());
-        assert_eq!(feat("components/linux-x64/hermes.squashfs").as_deref(), Some("hermes"));
-        assert_eq!(feat("components/linux-x64/hermes-webui.squashfs").as_deref(), Some("hermes"));
-        assert_eq!(feat("components/linux-x64/runtime-linux-x64.squashfs").as_deref(), Some("openwebui"));
+        let m = generate(
+            &root,
+            "p",
+            "1",
+            "c",
+            "http://u",
+            "t",
+            &ClassifyTable::plan_ai_default(),
+        )
+        .unwrap();
+        let feat = |p: &str| {
+            m.files
+                .iter()
+                .find(|e| e.path == p)
+                .and_then(|e| e.feature.clone())
+        };
+        assert_eq!(
+            feat("components/linux-x64/hermes.squashfs").as_deref(),
+            Some("hermes")
+        );
+        assert_eq!(
+            feat("components/linux-x64/hermes-webui.squashfs").as_deref(),
+            Some("hermes")
+        );
+        assert_eq!(
+            feat("components/linux-x64/runtime-linux-x64.squashfs").as_deref(),
+            Some("openwebui")
+        );
         // core (not in the group features map) stays None
-        assert_eq!(feat("components/linux-x64/ollama-linux-amd64.squashfs"), None);
+        assert_eq!(
+            feat("components/linux-x64/ollama-linux-amd64.squashfs"),
+            None
+        );
         assert_eq!(feat("components/linux-x64/manifest.json"), None);
         let _ = fs::remove_dir_all(&root);
     }
@@ -627,7 +781,8 @@ mod tests {
         // an older platforms.json (no `features` key) keeps the default behavior
         let s: Selection = serde_json::from_str(r#"{ "platforms": ["linux-x64"] }"#).unwrap();
         assert_eq!(s.features, vec!["openwebui".to_string()]);
-        let s: Selection = serde_json::from_str(r#"{ "platforms": ["linux-x64"], "features": [] }"#).unwrap();
+        let s: Selection =
+            serde_json::from_str(r#"{ "platforms": ["linux-x64"], "features": [] }"#).unwrap();
         assert!(s.features.is_empty());
     }
 
@@ -635,8 +790,18 @@ mod tests {
     fn default_off_feature_not_downloaded_by_default() {
         let remote = manifest(vec![
             file("plan-ai.linux-x64.exe", "a", &["linux-x64"]),
-            feat("components/linux-x64/runtime-linux-x64.squashfs", "b", &["linux-x64"], "openwebui"),
-            feat("components/linux-x64/hermes.squashfs", "c", &["linux-x64"], "hermes"),
+            feat(
+                "components/linux-x64/runtime-linux-x64.squashfs",
+                "b",
+                &["linux-x64"],
+                "openwebui",
+            ),
+            feat(
+                "components/linux-x64/hermes.squashfs",
+                "c",
+                &["linux-x64"],
+                "hermes",
+            ),
         ]);
         // bootstrap with the default feature set: hermes (default-off) is skipped
         let plan = diff(None, &remote, &sel(&["linux-x64"]));
@@ -644,7 +809,11 @@ mod tests {
         assert!(paths.contains(&"components/linux-x64/runtime-linux-x64.squashfs"));
         assert!(!paths.iter().any(|p| p.contains("hermes")));
         // enabling hermes pulls it in
-        let plan = diff(None, &remote, &sel_feat(&["linux-x64"], &["openwebui", "hermes"]));
+        let plan = diff(
+            None,
+            &remote,
+            &sel_feat(&["linux-x64"], &["openwebui", "hermes"]),
+        );
         let paths: Vec<_> = plan.to_download.iter().map(|e| e.path.as_str()).collect();
         assert!(paths.iter().any(|p| p.contains("hermes")));
     }
@@ -653,18 +822,44 @@ mod tests {
     fn disabling_feature_prunes_its_components() {
         let local = manifest(vec![
             file("plan-ai.linux-x64.exe", "a", &["linux-x64"]),
-            feat("components/linux-x64/runtime-linux-x64.squashfs", "b", &["linux-x64"], "openwebui"),
-            Entry { feature: Some("openwebui".into()), ..zip("components/win-x64/runtime-win-x64.zip", "c", &["win-x64"]) },
-            feat("components/linux-x64/hermes.squashfs", "d", &["linux-x64"], "hermes"),
+            feat(
+                "components/linux-x64/runtime-linux-x64.squashfs",
+                "b",
+                &["linux-x64"],
+                "openwebui",
+            ),
+            Entry {
+                feature: Some("openwebui".into()),
+                ..zip("components/win-x64/runtime-win-x64.zip", "c", &["win-x64"])
+            },
+            feat(
+                "components/linux-x64/hermes.squashfs",
+                "d",
+                &["linux-x64"],
+                "hermes",
+            ),
         ]);
         let remote = local.clone();
         // every feature off: openwebui + hermes artifacts pruned, the zip via wipe
-        let plan = diff(Some(&local), &remote, &sel_feat(&["linux-x64", "win-x64"], &[]));
+        let plan = diff(
+            Some(&local),
+            &remote,
+            &sel_feat(&["linux-x64", "win-x64"], &[]),
+        );
         assert!(plan.to_download.is_empty());
-        assert!(plan.to_delete.contains(&"components/linux-x64/runtime-linux-x64.squashfs".to_string()));
-        assert!(plan.to_delete.contains(&"components/linux-x64/hermes.squashfs".to_string()));
-        assert_eq!(plan.to_wipe_dirs, vec!["components/win-x64/runtime-win-x64".to_string()]);
-        assert!(!plan.to_delete.contains(&"plan-ai.linux-x64.exe".to_string())); // core stays
+        assert!(plan
+            .to_delete
+            .contains(&"components/linux-x64/runtime-linux-x64.squashfs".to_string()));
+        assert!(plan
+            .to_delete
+            .contains(&"components/linux-x64/hermes.squashfs".to_string()));
+        assert_eq!(
+            plan.to_wipe_dirs,
+            vec!["components/win-x64/runtime-win-x64".to_string()]
+        );
+        assert!(!plan
+            .to_delete
+            .contains(&"plan-ai.linux-x64.exe".to_string())); // core stays
     }
 
     #[test]
@@ -673,9 +868,23 @@ mod tests {
         // but the diff with the feature re-enabled re-downloads only if changed —
         // the on-disk heal path (launcher update::local_for_plan) handles the
         // "file gone but sha unchanged" case; here we prove the wanted logic.
-        let local = manifest(vec![feat("components/linux-x64/hermes.squashfs", "d", &["linux-x64"], "hermes")]);
-        let remote = manifest(vec![feat("components/linux-x64/hermes.squashfs", "e", &["linux-x64"], "hermes")]);
-        let plan = diff(Some(&local), &remote, &sel_feat(&["linux-x64"], &["hermes"]));
+        let local = manifest(vec![feat(
+            "components/linux-x64/hermes.squashfs",
+            "d",
+            &["linux-x64"],
+            "hermes",
+        )]);
+        let remote = manifest(vec![feat(
+            "components/linux-x64/hermes.squashfs",
+            "e",
+            &["linux-x64"],
+            "hermes",
+        )]);
+        let plan = diff(
+            Some(&local),
+            &remote,
+            &sel_feat(&["linux-x64"], &["hermes"]),
+        );
         assert_eq!(plan.to_download.len(), 1); // sha changed → re-download
     }
 
@@ -683,14 +892,20 @@ mod tests {
     fn prune_absent_removals_drops_gone_artifacts() {
         let mut plan = Plan {
             to_delete: vec!["a/here.bin".into(), "a/gone.bin".into()],
-            to_wipe_dirs: vec!["components/win/runtime".into(), "components/mac/runtime".into()],
+            to_wipe_dirs: vec![
+                "components/win/runtime".into(),
+                "components/mac/runtime".into(),
+            ],
             ..Plan::default()
         };
         // Only the first delete + first wipe target still exist on the drive.
         let present = ["a/here.bin", "components/win/runtime"];
         plan.prune_absent_removals(|p| present.contains(&p));
         assert_eq!(plan.to_delete, vec!["a/here.bin".to_string()]);
-        assert_eq!(plan.to_wipe_dirs, vec!["components/win/runtime".to_string()]);
+        assert_eq!(
+            plan.to_wipe_dirs,
+            vec!["components/win/runtime".to_string()]
+        );
 
         // Everything gone ⇒ no removals staged ⇒ the plan settles (empty).
         plan.prune_absent_removals(|_| false);
@@ -715,7 +930,9 @@ pub fn diff(local: Option<&Manifest>, remote: &Manifest, sel: &Selection) -> Pla
         }
         // Files AND zip-components download by sha (a changed zip → re-download the
         // whole archive; the launcher wipes + re-unpacks its target on apply).
-        let unchanged = local.and_then(|l| l.file(&e.path)).is_some_and(|cur| cur.sha256 == e.sha256 && cur.size == e.size);
+        let unchanged = local
+            .and_then(|l| l.file(&e.path))
+            .is_some_and(|cur| cur.sha256 == e.sha256 && cur.size == e.size);
         if !unchanged {
             plan.total_bytes += e.size.unwrap_or(0);
             plan.to_download.push(e.clone());

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use loader_manifest::{UpdateState, UpdateStatus};
 use loader_manifest::{self as manifest, Manifest, Selection};
+use loader_manifest::{UpdateState, UpdateStatus};
 
 use crate::{cache_root, net, portable_root};
 
@@ -30,7 +30,10 @@ pub type Handle = Arc<Updater>;
 
 impl Updater {
     pub fn new() -> Handle {
-        Arc::new(Updater { status: Mutex::new(UpdateStatus::idle()), pending: Mutex::new(None) })
+        Arc::new(Updater {
+            status: Mutex::new(UpdateStatus::idle()),
+            pending: Mutex::new(None),
+        })
     }
     pub fn status(&self) -> UpdateStatus {
         self.status.lock().unwrap().clone()
@@ -38,7 +41,14 @@ impl Updater {
     fn set(&self, s: UpdateStatus) {
         *self.status.lock().unwrap() = s;
     }
-    pub fn set_applying(&self, done: u64, total: u64, done_bytes: u64, total_bytes: u64, rate_bps: u64) {
+    pub fn set_applying(
+        &self,
+        done: u64,
+        total: u64,
+        done_bytes: u64,
+        total_bytes: u64,
+        rate_bps: u64,
+    ) {
         let mut g = self.status.lock().unwrap();
         g.state = UpdateState::Applying;
         g.done = done;
@@ -57,7 +67,9 @@ fn platforms_path() -> PathBuf {
 }
 
 pub fn load_local() -> Option<Manifest> {
-    std::fs::read_to_string(local_manifest_path()).ok().and_then(|s| Manifest::from_json(&s).ok())
+    std::fs::read_to_string(local_manifest_path())
+        .ok()
+        .and_then(|s| Manifest::from_json(&s).ok())
 }
 
 /// The update server URL: from the local manifest, else the hardcoded default.
@@ -90,11 +102,18 @@ pub fn platforms_exists() -> bool {
 }
 
 pub fn write_selection(sel: &Selection) {
-    let _ = std::fs::write(platforms_path(), serde_json::to_string(sel).unwrap_or_default());
+    let _ = std::fs::write(
+        platforms_path(),
+        serde_json::to_string(sel).unwrap_or_default(),
+    );
 }
 
 fn staging_dir(commit: &str) -> PathBuf {
-    let key = if commit.is_empty() { "bootstrap" } else { commit };
+    let key = if commit.is_empty() {
+        "bootstrap"
+    } else {
+        commit
+    };
     cache_root().join("update").join(key)
 }
 
@@ -133,7 +152,14 @@ async fn fetch_remote(url: &str) -> anyhow::Result<Manifest> {
     Ok(Manifest::from_json(&json)?)
 }
 
-fn downloading(done: u64, total: u64, done_bytes: u64, total_bytes: u64, rate_bps: u64, m: &Manifest) -> UpdateStatus {
+fn downloading(
+    done: u64,
+    total: u64,
+    done_bytes: u64,
+    total_bytes: u64,
+    rate_bps: u64,
+    m: &Manifest,
+) -> UpdateStatus {
     UpdateStatus {
         state: UpdateState::Downloading,
         done,
@@ -147,7 +173,11 @@ fn downloading(done: u64, total: u64, done_bytes: u64, total_bytes: u64, rate_bp
     }
 }
 fn failed(msg: String) -> UpdateStatus {
-    UpdateStatus { state: UpdateState::Failed, message: Some(msg), ..UpdateStatus::idle() }
+    UpdateStatus {
+        state: UpdateState::Failed,
+        message: Some(msg),
+        ..UpdateStatus::idle()
+    }
 }
 
 /// Human-readable byte size for logs + the splash throughput indicator (1.5 GiB, …).
@@ -159,7 +189,11 @@ pub fn human_bytes(n: u64) -> String {
         f /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{n} B") } else { format!("{f:.1} {}", U[i]) }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{f:.1} {}", U[i])
+    }
 }
 
 /// Drive-relative on-disk artifact of a manifest entry: a zip-component's unpacked
@@ -180,13 +214,17 @@ pub(crate) fn entry_artifact(e: &manifest::Entry) -> Option<&str> {
 /// half-wiped/failed unpack shouldn't pass). Unsafe/odd paths are treated as present
 /// (never our business to re-fetch).
 pub fn artifact_present(root: &Path, e: &manifest::Entry) -> bool {
-    let Some(rel) = entry_artifact(e) else { return true };
+    let Some(rel) = entry_artifact(e) else {
+        return true;
+    };
     if !manifest::is_safe_path(rel) {
         return true;
     }
     let p = root.join(rel);
     if e.is_zip() {
-        std::fs::read_dir(&p).map(|mut d| d.next().is_some()).unwrap_or(false)
+        std::fs::read_dir(&p)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false)
     } else {
         p.exists()
     }
@@ -224,7 +262,9 @@ pub(crate) fn local_for_plan(remote: &Manifest, sel: &Selection, root: &Path) ->
             missing.len(),
         ));
         let mut healed = local;
-        healed.files.retain(|e| !missing.iter().any(|m| m == &e.path));
+        healed
+            .files
+            .retain(|e| !missing.iter().any(|m| m == &e.path));
         return Some(healed);
     }
     crate::log(
@@ -249,7 +289,10 @@ fn short(commit: &str) -> &str {
 /// stashes a `Pending` for apply. Bootstrap (no local manifest) falls out naturally —
 /// the diff treats everything as new.
 pub async fn check_and_predownload(up: Handle) {
-    up.set(UpdateStatus { state: UpdateState::Checking, ..UpdateStatus::idle() });
+    up.set(UpdateStatus {
+        state: UpdateState::Checking,
+        ..UpdateStatus::idle()
+    });
     let url = update_url();
     if url.is_empty() {
         crate::log("update: no update server configured (loader.toml [manifest].update_url empty) — skipping");
@@ -274,7 +317,11 @@ pub async fn check_and_predownload(up: Handle) {
         "update: remote version {} (commit {}, built {}, {} files in manifest)",
         remote.version,
         short(&remote.commit),
-        if remote.built_at.is_empty() { "?" } else { &remote.built_at },
+        if remote.built_at.is_empty() {
+            "?"
+        } else {
+            &remote.built_at
+        },
         remote.files.len(),
     ));
     // Diff against the local manifest — adjusted for missing on-disk artifacts (a
@@ -283,8 +330,14 @@ pub async fn check_and_predownload(up: Handle) {
     let root = portable_root();
     let local = local_for_plan(&remote, &sel, &root);
     match &local {
-        Some(l) => crate::log(&format!("update: local version {} (commit {})", l.version, short(&l.commit))),
-        None => crate::log("update: no local manifest (or repairing) — fetching every wanted component"),
+        Some(l) => crate::log(&format!(
+            "update: local version {} (commit {})",
+            l.version,
+            short(&l.commit)
+        )),
+        None => {
+            crate::log("update: no local manifest (or repairing) — fetching every wanted component")
+        }
     }
     let mut plan = manifest::diff(local.as_ref(), &remote, &sel);
     // The manifest is full (lists other platforms' / disabled features' entries),
@@ -292,9 +345,17 @@ pub async fn check_and_predownload(up: Handle) {
     // artifact is already gone so the plan settles instead of re-applying forever.
     plan.prune_absent_removals(|rel| root.join(rel).exists());
     if plan.to_download.is_empty() && plan.to_delete.is_empty() && plan.to_wipe_dirs.is_empty() {
-        crate::log(&format!("update: already up to date (version {})", remote.version));
+        crate::log(&format!(
+            "update: already up to date (version {})",
+            remote.version
+        ));
         clear_pending_marker();
-        up.set(UpdateStatus { state: UpdateState::Idle, version: remote.version, commit: remote.commit, ..UpdateStatus::idle() });
+        up.set(UpdateStatus {
+            state: UpdateState::Idle,
+            version: remote.version,
+            commit: remote.commit,
+            ..UpdateStatus::idle()
+        });
         return;
     }
     crate::log(&format!(
@@ -332,14 +393,37 @@ pub async fn check_and_predownload(up: Handle) {
         // has been renamed off its `.part`, so download_to would re-fetch it whole.
         // Skip it when it's already present and its hash matches — only partial or
         // missing files are (re)downloaded (download_to resumes those via `.part`).
-        if !sha.is_empty() && dest.exists() && manifest::sha256_file(&dest).map(|g| g == sha).unwrap_or(false) {
-            crate::log(&format!("update: [{}/{}] {} already staged — skipping", i + 1, total, e.path));
+        if !sha.is_empty()
+            && dest.exists()
+            && manifest::sha256_file(&dest)
+                .map(|g| g == sha)
+                .unwrap_or(false)
+        {
+            crate::log(&format!(
+                "update: [{}/{}] {} already staged — skipping",
+                i + 1,
+                total,
+                e.path
+            ));
             done_bytes += size;
             let rate = (done_bytes as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64;
-            up.set(downloading(i as u64 + 1, total, done_bytes, total_bytes, rate, &remote));
+            up.set(downloading(
+                i as u64 + 1,
+                total,
+                done_bytes,
+                total_bytes,
+                rate,
+                &remote,
+            ));
             continue;
         }
-        crate::log(&format!("update: [{}/{}] downloading {} ({})", i + 1, total, e.path, human_bytes(size)));
+        crate::log(&format!(
+            "update: [{}/{}] downloading {} ({})",
+            i + 1,
+            total,
+            e.path,
+            human_bytes(size)
+        ));
         // Steady byte-level progress: download_to reports cumulative bytes for THIS
         // file; we publish `done_bytes (finished files) + this file's bytes` so the
         // bar advances within a file, not just once per file. Throttled (~150ms) and
@@ -359,12 +443,24 @@ pub async fn check_and_predownload(up: Handle) {
                 last = std::time::Instant::now();
                 let live = (base + file_bytes).min(total_bytes);
                 let rate = (live as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64;
-                up.set(downloading(i as u64, total, live, total_bytes, rate, &remote));
+                up.set(downloading(
+                    i as u64,
+                    total,
+                    live,
+                    total_bytes,
+                    rate,
+                    &remote,
+                ));
             }
         };
         let mut res = net::download_to(&file_url, &dest, &sha, size, true, progress).await;
         if let Err(err) = &res {
-            crate::log(&format!("update: [{}/{}] {} interrupted ({err}); retrying fresh", i + 1, total, e.path));
+            crate::log(&format!(
+                "update: [{}/{}] {} interrupted ({err}); retrying fresh",
+                i + 1,
+                total,
+                e.path
+            ));
             // Retry fresh — keep showing the finished-files baseline as it re-streams.
             let up2 = up.clone();
             let remote2 = remote.clone();
@@ -377,31 +473,57 @@ pub async fn check_and_predownload(up: Handle) {
                 last = std::time::Instant::now();
                 let live = (base + file_bytes.min(size)).min(total_bytes);
                 let rate = (live as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64;
-                up2.set(downloading(i as u64, total, live, total_bytes, rate, &remote2));
+                up2.set(downloading(
+                    i as u64,
+                    total,
+                    live,
+                    total_bytes,
+                    rate,
+                    &remote2,
+                ));
             };
             res = net::download_to(&file_url, &dest, &sha, size, false, progress).await;
         }
         if let Err(err) = res {
-            crate::log(&format!("update: [{}/{}] {} FAILED: {err}", i + 1, total, e.path));
+            crate::log(&format!(
+                "update: [{}/{}] {} FAILED: {err}",
+                i + 1,
+                total,
+                e.path
+            ));
             up.set(failed(format!("download {}: {err}", e.path)));
             return;
         }
         done_bytes += size;
         // Throughput for the UI indicator: cumulative bytes over elapsed wall time.
         let rate = (done_bytes as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64;
-        up.set(downloading(i as u64 + 1, total, done_bytes, total_bytes, rate, &remote));
+        up.set(downloading(
+            i as u64 + 1,
+            total,
+            done_bytes,
+            total_bytes,
+            rate,
+            &remote,
+        ));
     }
 
     crate::log(&format!(
         "update: staged {} file(s) ({}) — ready to apply version {} (commit {})",
-        total, human_bytes(done_bytes), remote.version, short(&remote.commit),
+        total,
+        human_bytes(done_bytes),
+        remote.version,
+        short(&remote.commit),
     ));
     // Persist the pendrive marker BEFORE announcing Ready: if the apply is then
     // interrupted (crash, power loss, a busy-mount teardown), the next launch finds
     // the marker and applies the already-staged delta (apply::resume_if_interrupted)
     // without needing the in-memory Pending or the network.
     write_pending_marker(&remote.commit, &remote.version, &staging);
-    *up.pending.lock().unwrap() = Some(Pending { staging, remote: remote.clone(), sel });
+    *up.pending.lock().unwrap() = Some(Pending {
+        staging,
+        remote: remote.clone(),
+        sel,
+    });
     up.set(UpdateStatus {
         state: UpdateState::Ready,
         done: total,
@@ -432,7 +554,10 @@ pub fn self_update(brand: &str) -> i32 {
     let up = Updater::new();
     rt.block_on(check_and_predownload(up.clone()));
     let st = up.status();
-    crate::log(&format!("self-update: state={:?} {}/{}", st.state, st.done, st.total));
+    crate::log(&format!(
+        "self-update: state={:?} {}/{}",
+        st.state, st.done, st.total
+    ));
     if st.state == UpdateState::Ready {
         let applied = crate::apply::run(&up, &applying, brand);
         crate::log(&format!("self-update: applied={applied}"));
@@ -491,13 +616,21 @@ mod tests {
         let files = vec![
             entry("plan-ai.linux-x64.exe", "a", &["linux-x64"]),
             entry("plan-ai.exe", "b", &["win-x64"]),
-            entry("components/linux-x64/ollama-linux-amd64.squashfs", "c", &["linux-x64"]),
+            entry(
+                "components/linux-x64/ollama-linux-amd64.squashfs",
+                "c",
+                &["linux-x64"],
+            ),
         ];
         let local = man("1.0", "abc", files.clone());
         std::fs::write(base.join("update.json"), local.to_json_pretty()).unwrap();
         // linux artifacts present on disk; the win launcher is NOT (pruned earlier)
         std::fs::write(base.join("plan-ai.linux-x64.exe"), b"x").unwrap();
-        std::fs::write(base.join("components/linux-x64/ollama-linux-amd64.squashfs"), b"x").unwrap();
+        std::fs::write(
+            base.join("components/linux-x64/ollama-linux-amd64.squashfs"),
+            b"x",
+        )
+        .unwrap();
 
         // 1) re-added platform, NO update available (same version+commit) → HEAL:
         //    the local manifest loses exactly the missing win entry, so the diff
@@ -505,11 +638,18 @@ mod tests {
         let remote = man("1.0", "abc", files.clone());
         let sel = Selection::new(vec!["linux-x64".into(), "win-x64".into()], vec![]);
         let healed = local_for_plan(&remote, &sel, &base).expect("heal keeps a local manifest");
-        assert!(healed.file("plan-ai.exe").is_none(), "missing artifact dropped from local");
+        assert!(
+            healed.file("plan-ai.exe").is_none(),
+            "missing artifact dropped from local"
+        );
         assert!(healed.file("plan-ai.linux-x64.exe").is_some());
         let plan = manifest::diff(Some(&healed), &remote, &sel);
         let paths: Vec<_> = plan.to_download.iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(paths, vec!["plan-ai.exe"], "downloads exactly the re-added platform's file");
+        assert_eq!(
+            paths,
+            vec!["plan-ai.exe"],
+            "downloads exactly the re-added platform's file"
+        );
         assert!(plan.to_delete.is_empty());
 
         // 2) nothing missing for the selection → plain local manifest, empty plan.

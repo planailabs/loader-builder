@@ -35,7 +35,11 @@ pub fn t(key: &str, brand: &str) -> String {
 /// Like [`t`], but also interpolates Fluent `{$name}` numeric variables (e.g. the
 /// `done`/`total` of the provisioning progress line). `brand` is always available.
 pub fn t_args(key: &str, brand: &str, args: &[(&str, i64)]) -> String {
-    let (ftl, tag) = if detect_lang() == "de" { (DE_DE, "de-DE") } else { (EN_US, "en-US") };
+    let (ftl, tag) = if detect_lang() == "de" {
+        (DE_DE, "de-DE")
+    } else {
+        (EN_US, "en-US")
+    };
     let langid: LanguageIdentifier = tag.parse().expect("valid langid");
     let mut bundle = FluentBundle::new(vec![langid]);
     bundle.set_use_isolating(false); // no FSI/PDI marks around plain strings
@@ -50,7 +54,9 @@ pub fn t_args(key: &str, brand: &str, args: &[(&str, i64)]) -> String {
     if let Some(msg) = bundle.get_message(key) {
         if let Some(pattern) = msg.value() {
             let mut errs = Vec::new();
-            return bundle.format_pattern(pattern, Some(&fargs), &mut errs).into_owned();
+            return bundle
+                .format_pattern(pattern, Some(&fargs), &mut errs)
+                .into_owned();
         }
     }
     key.to_string()
@@ -66,7 +72,11 @@ mod tests {
     fn brand_and_numeric_args_interpolate() {
         std::env::set_var("LANG", "en-US.UTF-8");
         assert_eq!(t("already-running", "Acme"), "Acme is already running.");
-        let p = t_args("provisioning-progress", "Acme", &[("done", 2), ("total", 5)]);
+        let p = t_args(
+            "provisioning-progress",
+            "Acme",
+            &[("done", 2), ("total", 5)],
+        );
         assert!(p.contains("Acme") && p.contains("(2/5)"), "got: {p}");
         // An unknown key falls back to the key itself.
         assert_eq!(t("no-such-key", "Acme"), "no-such-key");

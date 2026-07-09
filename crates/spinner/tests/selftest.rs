@@ -49,7 +49,11 @@ fn fhs_runner() -> Option<PathBuf> {
         );
         return None;
     }
-    let path = String::from_utf8_lossy(&out.stdout).lines().last()?.trim().to_string();
+    let path = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .last()?
+        .trim()
+        .to_string();
     let runner = PathBuf::from(path).join("bin").join("planai-fhs");
     runner.exists().then_some(runner)
 }
@@ -123,7 +127,9 @@ fn kill_and_reap(mut child: Child) {
 
 #[test]
 fn spinner_selftest_renders() {
-    let Some(mut cmd) = spinner_command() else { return };
+    let Some(mut cmd) = spinner_command() else {
+        return;
+    };
     let mut child = cmd
         .args(["--selftest", "--text", "selftest"])
         .spawn()
@@ -149,7 +155,9 @@ fn spinner_selftest_renders() {
 /// selftest paints real frames through the same `render()` path as production.
 #[test]
 fn selftest_renders_with_long_label() {
-    let Some(mut cmd) = spinner_command() else { return };
+    let Some(mut cmd) = spinner_command() else {
+        return;
+    };
     let long = "Komponenten werden heruntergeladen 3 von 12 — 25,4 MB/s — \
                 https://updates.plan.ai/components/runtime-linux-x64-0.1.0.squashfs \
                 und noch viel mehr Text der niemals auf eine Zeile passt";
@@ -164,7 +172,11 @@ fn selftest_renders_with_long_label() {
             panic!("spinner --selftest with a long label did not exit within 30s");
         }
     };
-    assert!(status.success(), "long-label selftest exited with {:?}", status.code());
+    assert!(
+        status.success(),
+        "long-label selftest exited with {:?}",
+        status.code()
+    );
 }
 
 /// `--watch-stdin`: the launcher pipes stdin and holds it open — the splash must
@@ -173,7 +185,9 @@ fn selftest_renders_with_long_label() {
 /// (= the launcher died).
 #[test]
 fn watch_stdin_stays_until_eof_then_closes() {
-    let Some(mut cmd) = spinner_command() else { return };
+    let Some(mut cmd) = spinner_command() else {
+        return;
+    };
     let mut child = cmd
         .args(["--watch-stdin", "--text", "watch test"])
         .stdin(Stdio::piped())
@@ -181,7 +195,11 @@ fn watch_stdin_stays_until_eof_then_closes() {
         .expect("spawn plan-ai-spinner --watch-stdin");
     let stdin = child.stdin.take().expect("piped stdin");
 
-    assert_stays_up(&mut child, Duration::from_secs(3), "must stay up while the launcher-side pipe is open");
+    assert_stays_up(
+        &mut child,
+        Duration::from_secs(3),
+        "must stay up while the launcher-side pipe is open",
+    );
 
     drop(stdin); // simulate launcher death → EOF
     let status = match wait_up_to(&mut child, Duration::from_secs(10)) {
@@ -191,14 +209,19 @@ fn watch_stdin_stays_until_eof_then_closes() {
             panic!("spinner did not close within 10s of stdin EOF (--watch-stdin)");
         }
     };
-    assert!(status.success(), "spinner exited with {status} after stdin EOF");
+    assert!(
+        status.success(),
+        "spinner exited with {status} after stdin EOF"
+    );
 }
 
 /// Without `--watch-stdin` or `--progress` the spinner must NOT read stdin: an
 /// inherited /dev/null (instant EOF) must not close it. The launcher kills it.
 #[test]
 fn indeterminate_ignores_inherited_null_stdin() {
-    let Some(mut cmd) = spinner_command() else { return };
+    let Some(mut cmd) = spinner_command() else {
+        return;
+    };
     let mut child = cmd
         .args(["--text", "no watch"])
         .stdin(Stdio::null())
@@ -216,7 +239,9 @@ fn indeterminate_ignores_inherited_null_stdin() {
 /// `--progress`: stdin EOF (the launcher closed the pipe or died) closes the bar.
 #[test]
 fn progress_closes_on_stdin_eof() {
-    let Some(mut cmd) = spinner_command() else { return };
+    let Some(mut cmd) = spinner_command() else {
+        return;
+    };
     let mut child = cmd
         .args(["--progress", "--text", "progress test"])
         .stdin(Stdio::piped())
@@ -224,8 +249,14 @@ fn progress_closes_on_stdin_eof() {
         .expect("spawn plan-ai-spinner --progress");
     let mut stdin = child.stdin.take().expect("piped stdin");
 
-    writeln!(stdin, "30").and_then(|_| stdin.flush()).expect("feed percent");
-    assert_stays_up(&mut child, Duration::from_secs(2), "must stay up mid-progress while the pipe is open");
+    writeln!(stdin, "30")
+        .and_then(|_| stdin.flush())
+        .expect("feed percent");
+    assert_stays_up(
+        &mut child,
+        Duration::from_secs(2),
+        "must stay up mid-progress while the pipe is open",
+    );
 
     drop(stdin);
     let status = match wait_up_to(&mut child, Duration::from_secs(10)) {
@@ -235,13 +266,18 @@ fn progress_closes_on_stdin_eof() {
             panic!("spinner did not close within 10s of stdin EOF (--progress)");
         }
     };
-    assert!(status.success(), "spinner exited with {status} after stdin EOF");
+    assert!(
+        status.success(),
+        "spinner exited with {status} after stdin EOF"
+    );
 }
 
 /// `--progress`: a `100` protocol line closes the bar even with the pipe held open.
 #[test]
 fn progress_closes_on_100_percent() {
-    let Some(mut cmd) = spinner_command() else { return };
+    let Some(mut cmd) = spinner_command() else {
+        return;
+    };
     let mut child = cmd
         .args(["--progress", "--text", "progress 100 test"])
         .stdin(Stdio::piped())
@@ -249,7 +285,9 @@ fn progress_closes_on_100_percent() {
         .expect("spawn plan-ai-spinner --progress");
     let mut stdin = child.stdin.take().expect("piped stdin");
 
-    writeln!(stdin, "100").and_then(|_| stdin.flush()).expect("feed 100");
+    writeln!(stdin, "100")
+        .and_then(|_| stdin.flush())
+        .expect("feed 100");
     let status = match wait_up_to(&mut child, Duration::from_secs(10)) {
         Some(s) => s,
         None => {

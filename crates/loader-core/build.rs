@@ -8,11 +8,16 @@ use std::{env, fs, path::Path};
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let out = env::var("OUT_DIR").unwrap();
-    for (var, name) in [("PLANAI_SQUASHFUSE_LL", "squashfuse_ll"), ("PLANAI_UNSQUASHFS", "unsquashfs")] {
+    for (var, name) in [
+        ("PLANAI_SQUASHFUSE_LL", "squashfuse_ll"),
+        ("PLANAI_UNSQUASHFS", "unsquashfs"),
+    ] {
         let dst = Path::new(&out).join(name);
         let bytes = if target_os == "linux" {
             match env::var(var) {
-                Ok(p) if !p.is_empty() => fs::read(&p).unwrap_or_else(|e| panic!("read {var}={p}: {e}")),
+                Ok(p) if !p.is_empty() => {
+                    fs::read(&p).unwrap_or_else(|e| panic!("read {var}={p}: {e}"))
+                }
                 _ => panic!("{var} must point at the static {name} for the linux launcher"),
             }
         } else {
@@ -24,7 +29,9 @@ fn main() {
     {
         let dst = Path::new(&out).join("bwrap");
         let bytes = match env::var("PLANAI_BWRAP_BIN") {
-            Ok(p) if !p.is_empty() && target_os == "linux" => fs::read(&p).unwrap_or_else(|e| panic!("read PLANAI_BWRAP_BIN={p}: {e}")),
+            Ok(p) if !p.is_empty() && target_os == "linux" => {
+                fs::read(&p).unwrap_or_else(|e| panic!("read PLANAI_BWRAP_BIN={p}: {e}"))
+            }
             _ => Vec::new(),
         };
         fs::write(&dst, bytes).unwrap();

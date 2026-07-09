@@ -7,12 +7,11 @@
 pub mod net;
 mod runtime;
 pub use runtime::*;
-/// Brand-parameterized lifecycle locales (`{$brand}` filled from the project's name).
-pub mod i18n;
 /// The crash-safe self-updater: manifest diff + download (`update`) and the
 /// power-loss-safe apply onto the drive (`apply`).
 pub mod apply;
-pub mod update;
+/// Brand-parameterized lifecycle locales (`{$brand}` filled from the project's name).
+pub mod i18n;
 /// The run lifecycle: the Phase state machine + the `Project` trait the consumer's
 /// launcher implements (mounts, session, splash text).
 pub mod lifecycle;
@@ -22,3 +21,4 @@ pub mod proc;
 /// Teardown as a tiny sidecar state machine: stop the session, reap the process
 /// tree, then drive each component mount through its own unmount state machine.
 pub mod teardown;
+pub mod update;

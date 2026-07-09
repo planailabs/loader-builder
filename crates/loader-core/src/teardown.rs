@@ -63,7 +63,10 @@ fn reap_tracked(grace: Duration, spare: &[u32]) {
         if spare.contains(&p.pid) {
             continue;
         }
-        log(&format!("teardown: stopping {} (pid {}) and its subtree", p.label, p.pid));
+        log(&format!(
+            "teardown: stopping {} (pid {}) and its subtree",
+            p.label, p.pid
+        ));
         roots.push(p.pid);
     }
     reap_roots(&roots, grace, spare);
@@ -97,7 +100,10 @@ pub fn reap_roots(roots: &[u32], grace: Duration, spare: &[u32]) {
     if initial.is_empty() {
         return;
     }
-    log(&format!("teardown: stopping {} leftover process(es)", initial.len()));
+    log(&format!(
+        "teardown: stopping {} leftover process(es)",
+        initial.len()
+    ));
 
     // Phase 1 — graceful terminate (SIGTERM on unix); wait out the grace window,
     // reaping exits, re-sweeping for workers forked after the first signal.
@@ -134,7 +140,10 @@ pub fn reap_roots(roots: &[u32], grace: Duration, spare: &[u32]) {
             return;
         }
         if Instant::now() >= hard_deadline {
-            log(&format!("teardown: {} process(es) survived the hard kill: {left:?}", left.len()));
+            log(&format!(
+                "teardown: {} process(es) survived the hard kill: {left:?}",
+                left.len()
+            ));
             return;
         }
         for &pid in &left {
@@ -174,7 +183,10 @@ pub enum MountState {
 
 impl MountState {
     fn is_terminal(self) -> bool {
-        matches!(self, MountState::Unmounted | MountState::LazyDetached | MountState::Stuck)
+        matches!(
+            self,
+            MountState::Unmounted | MountState::LazyDetached | MountState::Stuck
+        )
     }
 }
 
@@ -245,7 +257,12 @@ fn force_unmount(m: &Mount) {
             let _ = status_ok(Command::new(&fm).arg("-uz").arg(&m.dest));
         }
         MountKind::Dmg => {
-            let _ = status_ok(Command::new("hdiutil").arg("detach").arg("-force").arg(&m.dest));
+            let _ = status_ok(
+                Command::new("hdiutil")
+                    .arg("detach")
+                    .arg("-force")
+                    .arg(&m.dest),
+            );
         }
         MountKind::None => {}
     }
@@ -344,7 +361,12 @@ fn kill_set(roots: &[u32], spare: &[u32]) -> Vec<u32> {
     let children = proc_table();
     // Every live pid, so a root that has already exited isn't reported as a target
     // (callers use an empty set to mean "the tree is gone").
-    let alive: HashSet<u32> = children.values().flatten().copied().chain(children.keys().copied()).collect();
+    let alive: HashSet<u32> = children
+        .values()
+        .flatten()
+        .copied()
+        .chain(children.keys().copied())
+        .collect();
     let mut seen: HashSet<u32> = HashSet::new();
     let mut stack: Vec<u32> = Vec::new();
     for &r in roots {
@@ -387,7 +409,10 @@ fn proc_table() -> std::collections::HashMap<u32, Vec<u32>> {
             continue;
         }
         if let Some(ppid) = proc_.parent() {
-            children.entry(ppid.as_u32()).or_default().push(pid.as_u32());
+            children
+                .entry(ppid.as_u32())
+                .or_default()
+                .push(pid.as_u32());
         }
     }
     children
@@ -419,15 +444,27 @@ mod tests {
         let me = std::process::id();
 
         // (a) a direct child.
-        let child = Command::new("sleep").arg("60").spawn().expect("spawn sleep");
+        let child = Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn sleep");
         let pid = child.id();
         std::mem::forget(child); // let the reaper, not Drop, own its lifecycle
-        assert!(kill_set(&[me], &[]).contains(&pid), "child must be in the kill set");
-        assert!(!kill_set(&[me], &[pid]).contains(&pid), "spared pid must be excluded");
+        assert!(
+            kill_set(&[me], &[]).contains(&pid),
+            "child must be in the kill set"
+        );
+        assert!(
+            !kill_set(&[me], &[pid]).contains(&pid),
+            "spared pid must be excluded"
+        );
 
         // (b) a tracked root with its own subtree. A pipeline is never
         // exec-optimized: sh stays as the parent of both stages.
-        let parent = Command::new("sh").args(["-c", "sleep 60 | cat"]).spawn().expect("spawn sh");
+        let parent = Command::new("sh")
+            .args(["-c", "sleep 60 | cat"])
+            .spawn()
+            .expect("spawn sh");
         let ppid = parent.id();
         std::mem::forget(parent);
         let mut set = Vec::new();
@@ -438,12 +475,24 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(set.contains(&ppid), "the tracked root itself is in the kill set");
-        assert!(set.len() >= 2, "the root's child subtree is included too: {set:?}");
+        assert!(
+            set.contains(&ppid),
+            "the tracked root itself is in the kill set"
+        );
+        assert!(
+            set.len() >= 2,
+            "the root's child subtree is included too: {set:?}"
+        );
 
         // Reap everything (self subtree covers the direct child AND the sh tree).
         reap_descendants(Duration::from_secs(3), &[]);
-        assert!(!kill_set(&[me], &[]).contains(&pid), "direct child must be reaped");
-        assert!(kill_set(&[ppid], &[]).is_empty(), "the tracked root's subtree must be reaped");
+        assert!(
+            !kill_set(&[me], &[]).contains(&pid),
+            "direct child must be reaped"
+        );
+        assert!(
+            kill_set(&[ppid], &[]).is_empty(),
+            "the tracked root's subtree must be reaped"
+        );
     }
 }

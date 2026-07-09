@@ -35,6 +35,10 @@ fn main() {
          const TRACK: (u8, u8, u8) = ({}, {}, {});\n",
         brand.0, brand.1, brand.2, text.0, text.1, text.2, track.0, track.1, track.2,
     );
-    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("colors.rs"), body).unwrap();
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("colors.rs"),
+        body,
+    )
+    .unwrap();
     println!("cargo:rerun-if-changed=build.rs");
 }
