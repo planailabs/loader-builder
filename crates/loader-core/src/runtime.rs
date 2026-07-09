@@ -339,14 +339,12 @@ fn fhs_run(
             .arg("--overlay-src")
             .arg("/nix/store")
             .args(["--rw-overlay", "/nix/store"]);
-    } else if let Ok(rd) = fs::read_dir(&store_root) {
-        let mut names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
-        names.sort();
-        for name in names {
-            cmd.arg("--ro-bind")
-                .arg(store_root.join(&name))
-                .arg(Path::new("/nix/store").join(&name));
-        }
+    } else {
+        // Per-entry `--ro-bind X /nix/store/X` can't work on NixOS: bwrap must mkdir
+        // each mountpoint inside the host's read-only /nix/store. Bind the whole helper
+        // closure over /nix/store in one mount — no mkdir into the RO store, no overlayfs.
+        // The closure is transitively complete, so replacing the host store is sufficient.
+        cmd.arg("--ro-bind").arg(&store_root).arg("/nix/store");
     }
     cmd.arg("--").arg(&wrapper).arg(program).args(args);
     for (k, v) in envs {
