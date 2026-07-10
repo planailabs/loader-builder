@@ -190,6 +190,14 @@ for z in "$DRIVE"/components/**/*.zip; do
 done
 shopt -u globstar nullglob
 
+# Re-run the FAT32 per-file guard over the UNPACKED tree: the earlier guard saw the
+# component zips compressed (< 4 GiB) but a single file inside one can exceed the
+# limit once expanded, and FAT32 can't hold it. Catch it here, before we mkfs.
+if [ "$IMAGE_FS" = fat32 ]; then
+  big="$(find "$DRIVE" -type f -size +"${FOURGIB}c" 2>/dev/null | head -1)"
+  [ -z "$big" ] || die "$(basename "$big") = $(( $(stat -c%s "$big")/1024/1024 ))MB (unpacked) exceeds FAT32's 4 GiB/file limit (use --fs exfat)"
+fi
+
 bytes=$(du -sb "$DRIVE" | cut -f1)
 mb=$(( bytes / 1048576 * 115 / 100 + 128 ))
 log "$IMAGE_FS image: ${mb}MB from drive-root $(du -sh "$DRIVE" | cut -f1) -> $OUT"
