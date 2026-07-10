@@ -26,16 +26,21 @@ fn main() {
         fs::write(&dst, bytes).unwrap();
         println!("cargo:rerun-if-env-changed={var}");
     }
-    {
-        let dst = Path::new(&out).join("bwrap");
-        let bytes = match env::var("PLANAI_BWRAP_BIN") {
+    // Optional linux tools embedded only when the flake points them at a static binary;
+    // empty otherwise (the include_bytes! target always exists so the crate compiles).
+    for (var, name) in [
+        ("PLANAI_BWRAP_BIN", "bwrap"),
+        ("PLANAI_FUSE_OVERLAYFS", "fuse-overlayfs"),
+    ] {
+        let dst = Path::new(&out).join(name);
+        let bytes = match env::var(var) {
             Ok(p) if !p.is_empty() && target_os == "linux" => {
-                fs::read(&p).unwrap_or_else(|e| panic!("read PLANAI_BWRAP_BIN={p}: {e}"))
+                fs::read(&p).unwrap_or_else(|e| panic!("read {var}={p}: {e}"))
             }
             _ => Vec::new(),
         };
         fs::write(&dst, bytes).unwrap();
-        println!("cargo:rerun-if-env-changed=PLANAI_BWRAP_BIN");
+        println!("cargo:rerun-if-env-changed={var}");
     }
     // Bake the product id from loader.toml [manifest].product (flake passes PLANAI_PRODUCT).
     // The launcher asserts a component pool's manifest `product` matches this before adopting

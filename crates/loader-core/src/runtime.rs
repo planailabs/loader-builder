@@ -19,6 +19,10 @@ use std::process::Command;
 pub const SQUASHFUSE_LL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/squashfuse_ll"));
 pub const UNSQUASHFS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/unsquashfs"));
 pub const BWRAP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bwrap"));
+// Userspace overlay (rootless-container tool): unions the host /nix/store with the helper
+// closure where kernel overlayfs is restricted, so the host app's own store closure stays
+// visible instead of being shadowed. Empty off-linux / when unset (dev / bare cargo).
+pub const FUSE_OVERLAYFS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fuse-overlayfs"));
 
 // The launch-time progress UI (splash window / dialog / terminal bar / notification) is
 // its own library now; re-export its surface so consumers (and this crate's lifecycle)
@@ -327,25 +331,38 @@ fn fhs_run(
         }
     }
     kill_spinner(spinner);
-    let mode = fhs_store_mode(&bwrap);
-    log(&format!(
-        "NixOS FHS: entering sandbox (store provided via {mode})"
-    ));
     let mut cmd = Command::new(&bwrap);
     cmd.args(["--dev-bind", "/", "/"]);
-    if mode == "overlay" {
+    // How /nix/store is provided inside the sandbox, best first:
+    //  - overlay      : kernel rw-overlay merging helper closure + host store (where allowed)
+    //  - fuse-overlay : userspace union of the two, for machines that forbid kernel overlayfs
+    //  - bind         : last resort — shadow the host store with the helper closure alone
+    // The union modes keep the host app's OWN store closure visible; the bare bind hides it,
+    // which only works if the helper closure is transitively complete for what's run.
+    let mut overlay_mount: Option<PathBuf> = None;
+    let mode = if fhs_store_mode(&bwrap) == "overlay" {
         cmd.arg("--overlay-src")
             .arg(&store_root)
             .arg("--overlay-src")
             .arg("/nix/store")
             .args(["--rw-overlay", "/nix/store"]);
+        "overlay"
+    } else if let Some(merged) = fuse_overlay_store(&tools, &store_root) {
+        // Bind the userspace-unioned view over /nix/store — one mount, no mkdir into the
+        // host's RO store, no kernel overlayfs.
+        cmd.arg("--ro-bind").arg(&merged).arg("/nix/store");
+        overlay_mount = Some(merged);
+        "fuse-overlay"
     } else {
         // Per-entry `--ro-bind X /nix/store/X` can't work on NixOS: bwrap must mkdir
         // each mountpoint inside the host's read-only /nix/store. Bind the whole helper
         // closure over /nix/store in one mount — no mkdir into the RO store, no overlayfs.
-        // The closure is transitively complete, so replacing the host store is sufficient.
         cmd.arg("--ro-bind").arg(&store_root).arg("/nix/store");
-    }
+        "bind"
+    };
+    log(&format!(
+        "NixOS FHS: entering sandbox (store provided via {mode})"
+    ));
     cmd.arg("--").arg(&wrapper).arg(program).args(args);
     for (k, v) in envs {
         cmd.env(k, v);
@@ -359,11 +376,38 @@ fn fhs_run(
             None
         }
     };
+    // Unmount the union view (references store_root) before the closure mount under it.
+    if let Some(merged) = &overlay_mount {
+        let fm = find_fusermount().unwrap_or_else(|| "fusermount".into());
+        let _ = Command::new(&fm).arg("-u").arg(merged).status();
+    }
     if mounted {
         let fm = find_fusermount().unwrap_or_else(|| "fusermount".into());
         let _ = Command::new(&fm).arg("-u").arg(&store_root).status();
     }
     code
+}
+
+/// Union the host /nix/store with the helper FHS closure via userspace fuse-overlayfs — no
+/// kernel overlayfs, so it works on machines that restrict it. Returns the merged mountpoint
+/// to bind over /nix/store, or None when fuse-overlayfs isn't embedded or the mount fails
+/// (caller falls back to the bare closure bind). Unmount with fusermount, like the squashfuse
+/// mount. Lowerdirs are read-only and left-priority, so helper entries win on any hash clash.
+#[cfg(target_os = "linux")]
+fn fuse_overlay_store(tools: &Path, store_root: &Path) -> Option<PathBuf> {
+    let fo = ensure_tool(tools, "fuse-overlayfs", FUSE_OVERLAYFS)?;
+    let merged = cache_root().join("root").join("dist").join("nixos-merged");
+    detach_stale_mount(&merged);
+    fs::create_dir_all(&merged).ok()?;
+    let mut cmd = Command::new(&fo);
+    cmd.arg("-o")
+        .arg(format!("lowerdir={}:/nix/store", store_root.display()))
+        .arg(&merged);
+    if let Some(fm) = find_fusermount() {
+        cmd.env("FUSERMOUNT_PROG", fm);
+    }
+    let ok = cmd.status().map(|s| s.success()).unwrap_or(false) && is_mountpoint(&merged);
+    ok.then_some(merged)
 }
 
 /// Probe unprivileged overlayfs via the embedded bwrap, returning "overlay" or "bind".

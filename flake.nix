@@ -44,7 +44,7 @@
           # with): mksquashfs/unsquashfs, squashfuse, bubblewrap for the FHS path,
           # and mtools/dosfstools so the fake make-image example builds a real FAT32
           # image (mkfs.vfat + mcopy) without a VM or sudo. jq for the manifest steps.
-          mountTools = with pkgs; onLinux [ squashfsTools squashfuse bubblewrap mtools dosfstools jq ];
+          mountTools = with pkgs; onLinux [ squashfsTools squashfuse bubblewrap fuse-overlayfs mtools dosfstools jq ];
         in
         {
           default = pkgs.mkShell {
@@ -64,6 +64,7 @@
             PLANAI_UNSQUASHFS = lib.optionalString pkgs.stdenv.isLinux "${pkgs.squashfsTools}/bin/unsquashfs";
             PLANAI_SQUASHFUSE_LL = lib.optionalString pkgs.stdenv.isLinux "${pkgs.squashfuse}/bin/squashfuse_ll";
             PLANAI_BWRAP_BIN = lib.optionalString pkgs.stdenv.isLinux "${pkgs.bubblewrap}/bin/bwrap";
+            PLANAI_FUSE_OVERLAYFS = lib.optionalString pkgs.stdenv.isLinux "${pkgs.fuse-overlayfs}/bin/fuse-overlayfs";
 
             # So the cargo-built spinner finds X11/Wayland/GL without steam-run.
             LD_LIBRARY_PATH = lib.makeLibraryPath guiLibs;
