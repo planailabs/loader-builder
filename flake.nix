@@ -74,9 +74,10 @@
 
             shellHook = ''
               echo "loader devshell ready."
-              echo "  build:  cargo build -p loader-core -p loader-splash -p plan-ai-spinner"
+              echo "  build:  cargo build --manifest-path crates/loader-core/Cargo.toml   # per-crate, no workspace"
               echo "  test:   cargo test --manifest-path crates/loader-itest/Cargo.toml"
-              echo "          cargo test -p loader-manifest -p loader-engine"
+              echo "          cargo test --manifest-path crates/loader-manifest/Cargo.toml"
+              echo "          cargo test --manifest-path crates/loader-engine/Cargo.toml"
               echo "  demo:   ( cd examples/fake-image && make image )   # full fake make→image flow"
             '';
           };

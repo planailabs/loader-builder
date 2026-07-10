@@ -464,6 +464,56 @@ impl Plan {
     }
 }
 
+/// Diff `local` (what's on the drive; None ⇒ bootstrap) against `remote` for a
+/// drive selection (kept platforms + enabled features). Wanted = entries the
+/// selection needs; everything else local is pruned — including a disabled
+/// feature's components, freeing their space. Never touches models/ or data/
+/// (excluded from manifests).
+pub fn diff(local: Option<&Manifest>, remote: &Manifest, sel: &Selection) -> Plan {
+    let mut plan = Plan::default();
+    for e in &remote.files {
+        if !is_safe_path(&e.path) || !e.wanted_by(sel) {
+            continue;
+        }
+        if e.is_dir() {
+            plan.to_mkdir.push(e.path.clone());
+            continue;
+        }
+        // Files AND zip-components download by sha (a changed zip → re-download the
+        // whole archive; the launcher wipes + re-unpacks its target on apply).
+        let unchanged = local
+            .and_then(|l| l.file(&e.path))
+            .is_some_and(|cur| cur.sha256 == e.sha256 && cur.size == e.size);
+        if !unchanged {
+            plan.total_bytes += e.size.unwrap_or(0);
+            plan.to_download.push(e.clone());
+        }
+    }
+    if let Some(local) = local {
+        for e in &local.files {
+            if e.is_dir() || !is_safe_path(&e.path) {
+                continue;
+            }
+            let remote_has = remote.file(&e.path).is_some_and(|r| r.wanted_by(sel));
+            // Remove if the remote no longer ships it, or the selection no longer
+            // wants it (pruning another platform's / a disabled feature's components
+            // to free space).
+            if !remote_has || !e.wanted_by(sel) {
+                if e.is_zip() {
+                    // The zip itself isn't on the drive (unpacked); wipe its target
+                    // folder instead (its files aren't individually tracked).
+                    if let Some(t) = &e.target {
+                        plan.to_wipe_dirs.push(t.clone());
+                    }
+                } else {
+                    plan.to_delete.push(e.path.clone());
+                }
+            }
+        }
+    }
+    plan
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,54 +961,4 @@ mod tests {
         plan.prune_absent_removals(|_| false);
         assert!(plan.to_delete.is_empty() && plan.to_wipe_dirs.is_empty());
     }
-}
-
-/// Diff `local` (what's on the drive; None ⇒ bootstrap) against `remote` for a
-/// drive selection (kept platforms + enabled features). Wanted = entries the
-/// selection needs; everything else local is pruned — including a disabled
-/// feature's components, freeing their space. Never touches models/ or data/
-/// (excluded from manifests).
-pub fn diff(local: Option<&Manifest>, remote: &Manifest, sel: &Selection) -> Plan {
-    let mut plan = Plan::default();
-    for e in &remote.files {
-        if !is_safe_path(&e.path) || !e.wanted_by(sel) {
-            continue;
-        }
-        if e.is_dir() {
-            plan.to_mkdir.push(e.path.clone());
-            continue;
-        }
-        // Files AND zip-components download by sha (a changed zip → re-download the
-        // whole archive; the launcher wipes + re-unpacks its target on apply).
-        let unchanged = local
-            .and_then(|l| l.file(&e.path))
-            .is_some_and(|cur| cur.sha256 == e.sha256 && cur.size == e.size);
-        if !unchanged {
-            plan.total_bytes += e.size.unwrap_or(0);
-            plan.to_download.push(e.clone());
-        }
-    }
-    if let Some(local) = local {
-        for e in &local.files {
-            if e.is_dir() || !is_safe_path(&e.path) {
-                continue;
-            }
-            let remote_has = remote.file(&e.path).is_some_and(|r| r.wanted_by(sel));
-            // Remove if the remote no longer ships it, or the selection no longer
-            // wants it (pruning another platform's / a disabled feature's components
-            // to free space).
-            if !remote_has || !e.wanted_by(sel) {
-                if e.is_zip() {
-                    // The zip itself isn't on the drive (unpacked); wipe its target
-                    // folder instead (its files aren't individually tracked).
-                    if let Some(t) = &e.target {
-                        plan.to_wipe_dirs.push(t.clone());
-                    }
-                } else {
-                    plan.to_delete.push(e.path.clone());
-                }
-            }
-        }
-    }
-    plan
 }

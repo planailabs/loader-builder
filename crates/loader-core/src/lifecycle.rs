@@ -263,13 +263,12 @@ impl Ctx {
                 let mut last = u8::MAX;
                 while !stop.load(Ordering::Relaxed) {
                     let st = up.status();
-                    if st.total > 0 {
-                        // byte-level progress (steady) over file-count (jumps per file).
-                        let pct = if st.total_bytes > 0 {
-                            ((st.done_bytes * 100 / st.total_bytes) as u8).min(100)
-                        } else {
-                            ((st.done * 100 / st.total) as u8).min(100)
-                        };
+                    // byte-level progress (steady) over file-count (jumps per file).
+                    let pct = (st.done_bytes * 100)
+                        .checked_div(st.total_bytes)
+                        .or_else(|| (st.done * 100).checked_div(st.total))
+                        .map(|p| (p as u8).min(100));
+                    if let Some(pct) = pct {
                         if let Ok(mut g) = sp.lock() {
                             if let Some(splash) = g.as_mut() {
                                 if pct != last {

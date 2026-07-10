@@ -244,9 +244,9 @@ fn spawn_system_progress_dialog(opts: SplashOpts) -> Option<std::process::Child>
     None
 }
 
-/// Write the embedded splash spinner (or a PLANAI_SPINNER dev override) into `tools_dir`
-/// + chmod +x. `tools_dir` is the loader's `<cache>/root/tools` (passed by loader-core,
-/// which owns the cache root).
+/// Write the embedded splash spinner (or a PLANAI_SPINNER dev override) into
+/// `tools_dir` + chmod +x. `tools_dir` is the loader's `<cache>/root/tools`
+/// (passed by loader-core, which owns the cache root).
 fn materialize_spinner(tools_dir: &Path) -> Option<PathBuf> {
     let _ = fs::create_dir_all(tools_dir);
     let name = if cfg!(target_os = "windows") {

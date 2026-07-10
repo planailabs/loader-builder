@@ -390,6 +390,7 @@ pub struct SrcFns<'a> {
 }
 
 /// Filesystem-backed `SrcFns` rooted at `repo_root` (what the real build uses).
+#[allow(clippy::type_complexity)] // impl-Trait type aliases are unstable; the tuple IS the API
 pub fn fs_src_fns(
     repo_root: PathBuf,
 ) -> (
@@ -926,7 +927,7 @@ mod tests {
         };
         let g = render(
             &cfg,
-            &[target.clone()],
+            std::slice::from_ref(&target),
             "third_party/loader/scripts",
             &f,
             ".",

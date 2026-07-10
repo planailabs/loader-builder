@@ -9,7 +9,7 @@
 //!     are ignored in this mode; only EOF matters.
 //!   - `--progress` (determinate): a progress bar fed over STDIN, used while a
 //!     staged update is applied. Protocol (zenity-compatible), one line each:
-//!       `<0..100>`  set percent      `#<text>`  set label      EOF / `100` close
+//!     `<0..100>`  set percent      `#<text>`  set label      EOF / `100` close
 //!
 //! Rendering uses winit (window) + softbuffer (a CPU framebuffer blitted via the
 //! platform's 2D path: GDI / CoreGraphics / X11-Wayland shm). This deliberately
@@ -476,6 +476,7 @@ const CORNER_RADIUS: f64 = 12.0;
 ///   - linux/X11: the X Shape extension clips the bounding region to a rounded
 ///     rect (hard-edged corner steps — invisible at this radius).
 ///   - linux/Wayland: no client-side equivalent without an alpha buffer — square.
+///
 /// Purely cosmetic: every path here is allowed to fail silently.
 #[allow(unused_variables)]
 fn round_corners(window: &Window) {

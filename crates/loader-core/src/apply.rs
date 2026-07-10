@@ -155,11 +155,7 @@ fn apply_plan(
                 splash: &mut Option<crate::Splash>,
                 up: Option<&update::Updater>,
                 next_log: &mut u64| {
-        let pct = if total == 0 {
-            100
-        } else {
-            (done * 100 / total) as u8
-        };
+        let pct = (done * 100).checked_div(total).map_or(100, |p| p as u8);
         if let Some(s) = splash.as_mut() {
             s.set_progress(pct);
         }
@@ -355,6 +351,35 @@ fn prune_empty_dirs(root: &Path, deleted: &[String]) {
     }
 }
 
+/// Reap leftover `.new`/`.old` temps from an interrupted apply (best-effort, shallow).
+fn cleanup_orphans(root: &Path) {
+    fn walk(dir: &Path, depth: u32) {
+        if depth > 3 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if matches!(name.as_ref(), "models" | "data") {
+                continue;
+            }
+            if p.is_dir() {
+                walk(&p, depth + 1);
+            } else if name.ends_with(".new")
+                || name.ends_with(".old")
+                || name.starts_with(".hbr-new")
+            {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    walk(root, 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,33 +431,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
-}
-
-/// Reap leftover `.new`/`.old` temps from an interrupted apply (best-effort, shallow).
-fn cleanup_orphans(root: &Path) {
-    fn walk(dir: &Path, depth: u32) {
-        if depth > 3 {
-            return;
-        }
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if matches!(name.as_ref(), "models" | "data") {
-                continue;
-            }
-            if p.is_dir() {
-                walk(&p, depth + 1);
-            } else if name.ends_with(".new")
-                || name.ends_with(".old")
-                || name.starts_with(".hbr-new")
-            {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
-    walk(root, 0);
 }

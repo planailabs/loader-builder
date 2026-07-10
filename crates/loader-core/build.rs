@@ -1,8 +1,11 @@
 // Embed the static squashfuse_ll + unsquashfs (linux mount) and the static bubblewrap
 // (NixOS FHS namespace) into loader-core, fed by the consumer's build via env (the flake
-// passes the cross-built store paths). Empty when unset (dev / bare cargo / non-applicable
-// target); the files always exist so include_bytes! compiles everywhere. (The splash
-// spinner moved to loader-splash, which embeds it the same way.)
+// passes the cross-built store paths; the devshell points them at nixpkgs tools). On
+// linux the two mount tools are REQUIRED — the build panics rather than silently ship
+// a launcher that can't mount (bare `cargo check` outside the devshell: point them at
+// /dev/null). Non-linux targets and the optional bwrap/fuse-overlayfs embed empty; the
+// files always exist so include_bytes! compiles everywhere. (The splash spinner moved
+// to loader-splash, which embeds it the same way.)
 use std::{env, fs, path::Path};
 
 fn main() {
