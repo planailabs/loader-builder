@@ -312,22 +312,18 @@ fn fhs_run(
         mounted = cmd.status().map(|s| s.success()).unwrap_or(false) && is_mountpoint(&store_root);
     }
     if !mounted {
-        match ensure_tool(&tools, "unsquashfs", UNSQUASHFS) {
-            Some(us) => {
-                log("NixOS FHS: FUSE mount failed — extracting helper store");
-                let ok = Command::new(&us)
-                    .args(["-f", "-no-progress", "-d"])
-                    .arg(&store_root)
-                    .arg(&squashfs)
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                if !ok {
-                    log("NixOS FHS: extract failed — running bare");
-                    return None;
-                }
-            }
-            None => return None,
+        let us = ensure_tool(&tools, "unsquashfs", UNSQUASHFS)?;
+        log("NixOS FHS: FUSE mount failed — extracting helper store");
+        let ok = Command::new(&us)
+            .args(["-f", "-no-progress", "-d"])
+            .arg(&store_root)
+            .arg(&squashfs)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            log("NixOS FHS: extract failed — running bare");
+            return None;
         }
     }
     kill_spinner(spinner);
@@ -642,6 +638,59 @@ pub fn ensure_tool(dir: &Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
         }
     }
     Some(p)
+}
+
+/// Resolve an OS-suffixed tool inside a component pool dir: `<base>-windows.exe` /
+/// `<base>-darwin` / `<base>-linux`, falling back to the bare `<base>[.exe]` — so one
+/// pool can hold every platform's copy side by side.
+pub fn pool_tool(comp: &Path, base: &str) -> Option<PathBuf> {
+    let names: [String; 2] = if cfg!(target_os = "windows") {
+        [format!("{base}-windows.exe"), format!("{base}.exe")]
+    } else if cfg!(target_os = "macos") {
+        [format!("{base}-darwin"), base.to_string()]
+    } else {
+        [format!("{base}-linux"), base.to_string()]
+    };
+    names.iter().map(|n| comp.join(n)).find(|p| p.exists())
+}
+
+/// Copy a pool tool ([`pool_tool`]) into the writable `tools` dir + make it executable,
+/// so it runs even off a FAT32 USB (no exec bit). On Windows the redist DLLs the pool
+/// ships beside the tool (e.g. VCRUNTIME140.dll for an msvc-linked exe) are copied next
+/// to the destination .exe — the loader searches the exe's own dir first, so without
+/// them it dies with "VCRUNTIME140.dll not found". On copy failure the tool runs from
+/// the pool path instead, where those DLLs already sit beside it.
+pub fn prepare_pool_tool(comp: &Path, tools: &Path, base: &str) -> Option<PathBuf> {
+    let src = pool_tool(comp, base)?;
+    let name = if cfg!(target_os = "windows") {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    };
+    let dst = tools.join(name);
+    let _ = fs::create_dir_all(tools);
+    if fs::copy(&src, &dst).is_err() {
+        return Some(src);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = src.parent() {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) {
+                    if let Some(fname) = p.file_name() {
+                        let _ = fs::copy(&p, tools.join(fname));
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o755));
+    }
+    Some(dst)
 }
 
 pub fn is_mountpoint(p: &Path) -> bool {
