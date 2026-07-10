@@ -380,7 +380,7 @@ pub fn fhs_store_mode(bwrap: &Path) -> &'static str {
         .arg(&low)
         .arg("--overlay-src")
         .arg(&low2)
-        .args(["--ro-overlay", "/mnt", "cat", "/mnt/marker"])
+        .args(["--ro-overlay", "/tmp", "cat", "/tmp/marker"])
         .output()
         .map(|o| o.status.success() && o.stdout == b"ok")
         .unwrap_or(false);
