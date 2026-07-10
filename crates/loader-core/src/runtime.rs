@@ -345,7 +345,7 @@ fn fhs_run(
             .arg(&store_root)
             .arg("--overlay-src")
             .arg("/nix/store")
-            .args(["--rw-overlay", "/nix/store"]);
+            .args(["--ro-overlay", "/nix/store"]);
         "overlay"
     } else if let Some(merged) = fuse_overlay_store(&tools, &store_root) {
         // Bind the userspace-unioned view over /nix/store — one mount, no mkdir into the
