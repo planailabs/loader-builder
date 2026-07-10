@@ -77,11 +77,6 @@ pub fn show_message(level: SplashLevel, text: &str, title: &str) -> Option<Splas
 /// Roots beside the launcher where the shared components/ pool lives.
 pub fn external_roots(here: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(ai) = std::env::var_os("APPIMAGE") {
-        if let Some(d) = Path::new(&ai).parent() {
-            roots.push(d.to_path_buf());
-        }
-    }
     #[cfg(target_os = "macos")]
     {
         if let Some(p) = here.ancestors().nth(3) {

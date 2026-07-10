@@ -5,11 +5,13 @@
 # runtime + the ollama flavour matching the CPU arch). Build components first
 # with `make components` (ninja packs each one via scripts/pack-component.sh).
 #
-# All targets build from a NixOS/Linux host:
-#   linux  -> electron-builder AppImage
-#   win    -> electron-builder zip            (osslsigncode signing if WIN_PFX set)
-#   mac    -> @electron/packager + rcodesign  (zipped .app; dmg needs macOS)
-#   nixos  -> runnable dir (+ tarball) launched via the nixpkgs Electron
+# All targets build from a NixOS/Linux host. Each ships a standalone rust
+# launcher beside the shared components/ pool (the Electron app itself is an
+# app-<target> component the launcher mounts):
+#   linux  -> <name>.<group>.exe launcher; app packed as squashfs component
+#   win    -> <name>.exe launcher (osslsigncode-signed if WIN_PFX set); app as one zip component
+#   mac    -> <name>.dmg (launcher .app, nix-packed + rcodesign); app as dmg component
+#   nixos  -> the linux bundle (same group) + the NixOS FHS helper closure
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -129,7 +131,7 @@ comp_present "runtime-$TARGET" || die "missing runtime component for $TARGET ($F
 
 # Components ship OUTSIDE the launcher as a SHARED pool beside it (not embedded),
 # so each launcher stays small and all platforms share one copy on the USB. The
-# rust launcher finds components/ next to the AppImage/exe/.app (or via
+# rust launcher finds components/ next to the launcher binary/.app (or via
 # PLANAI_COMPONENTS). The squashfs mount tools (squashfuse_ll/unsquashfs) are
 # EMBEDDED in the launcher binary (build.rs), so no external tools/ dir is shipped.
 copy_comps_into() {  # <components-dir>
@@ -226,8 +228,8 @@ clean_stale_outputs() {
 # Cross-built RUST launcher (rust prepares the runtime, then launches Electron),
 # shipped BESIDE the Electron app. Running it mounts/links the shared components/
 # pool and sets PLANAI_RESOURCES before exec'ing the bare app — the same job the
-# in-app node loader does, but as a native entry point (parity with the linux
-# AppImage, whose AppRun already IS this launcher). Prints the built binary path.
+# in-app node loader does, but as a native entry point (same launcher every
+# platform ships standalone). Prints the built binary path.
 nix_launcher() {  # <flake-attr> <binary-name>
   local attr="$1" bin="$2" out
   out="$(cd "$REPO_ROOT" && nix build "$FLAKE_DIR#$attr" --no-link --print-out-paths)" \
