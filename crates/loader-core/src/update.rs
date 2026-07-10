@@ -59,15 +59,19 @@ impl Updater {
     }
 }
 
-fn local_manifest_path() -> PathBuf {
-    portable_root().join("update.json")
-}
 fn platforms_path() -> PathBuf {
     portable_root().join("platforms.json")
 }
 
 pub fn load_local() -> Option<Manifest> {
-    std::fs::read_to_string(local_manifest_path())
+    load_local_at(&portable_root())
+}
+
+/// The drive's manifest read from an explicit root — callers that already resolved
+/// the drive root (diff/apply) use this so the manifest and the on-disk artifact
+/// checks can never disagree about which drive they're looking at.
+pub fn load_local_at(root: &Path) -> Option<Manifest> {
+    std::fs::read_to_string(root.join("update.json"))
         .ok()
         .and_then(|s| Manifest::from_json(&s).ok())
 }
@@ -81,9 +85,15 @@ pub fn update_url() -> String {
 }
 
 /// The drive's selection (kept platforms + enabled features) from platforms.json.
-/// Creates it with the current platform + default features on first run. A file
-/// without a `features` key (older drives) deserializes with the default feature
-/// set (see manifest::Selection).
+/// A file without a `features` key (older drives) deserializes with the default
+/// feature set (see manifest::Selection).
+///
+/// When platforms.json is missing or corrupt on an ESTABLISHED drive (update.json
+/// present), the selection is RECONSTRUCTED from what's physically on the drive —
+/// defaulting to just the current platform there would make the next diff prune
+/// every other platform's launchers + components off a multi-platform USB. Only a
+/// genuinely blank drive (no local manifest either) gets the current-platform
+/// bootstrap default.
 pub fn read_selection() -> Selection {
     if let Ok(s) = std::fs::read_to_string(platforms_path()) {
         if let Ok(sel) = serde_json::from_str::<Selection>(&s) {
@@ -92,9 +102,54 @@ pub fn read_selection() -> Selection {
             }
         }
     }
-    let cur = Selection::current_platform_default();
-    write_selection(&cur);
-    cur
+    let root = portable_root();
+    let sel = match load_local_at(&root).and_then(|m| selection_from_disk(&m, &root)) {
+        Some(sel) => {
+            crate::log(&format!(
+                "update: platforms.json missing/corrupt on an established drive — reconstructed \
+                 selection from on-disk artifacts: platform(s) [{}], feature(s) [{}]",
+                sel.platforms.join(", "),
+                sel.features.join(", "),
+            ));
+            sel
+        }
+        None => Selection::current_platform_default(),
+    };
+    write_selection(&sel);
+    sel
+}
+
+/// Rebuild a [`Selection`] from the drive's contents: keep every platform/feature
+/// that has at least one manifest artifact physically present under `root`. Platforms
+/// are pruned whole (all artifacts removed together), so any-present ⇒ kept; the
+/// bias errs toward keeping (worst case a heal re-downloads a straggler) — never
+/// toward deleting another platform's components. None when nothing matches (a
+/// blank or fully foreign drive — the caller falls back to the bootstrap default).
+pub(crate) fn selection_from_disk(m: &Manifest, root: &Path) -> Option<Selection> {
+    let mut platforms: Vec<String> = Vec::new();
+    let mut features: Vec<String> = Vec::new();
+    for e in &m.files {
+        if e.is_dir() || !artifact_present(root, e) {
+            continue;
+        }
+        for p in &e.platforms {
+            if p != "all" && !platforms.contains(p) {
+                platforms.push(p.clone());
+            }
+        }
+        if let Some(f) = &e.feature {
+            if !features.contains(f) {
+                features.push(f.clone());
+            }
+        }
+    }
+    platforms.sort();
+    features.sort();
+    if platforms.is_empty() {
+        None
+    } else {
+        Some(Selection::new(platforms, features))
+    }
 }
 
 pub fn platforms_exists() -> bool {
@@ -108,13 +163,26 @@ pub fn write_selection(sel: &Selection) {
     );
 }
 
+/// The host-local staging area (one subdir per remote commit).
+pub(crate) fn staging_root() -> PathBuf {
+    cache_root().join("update")
+}
+
 fn staging_dir(commit: &str) -> PathBuf {
     let key = if commit.is_empty() {
         "bootstrap"
     } else {
         commit
     };
-    cache_root().join("update").join(key)
+    staging_root().join(key)
+}
+
+/// Drop the whole host-local staging area. Called once an update is fully applied
+/// (or the drive turns out to be up to date) — staged deltas for OTHER commits are
+/// stale by definition, and without this the cache accumulates multi-GB dirs per
+/// update, per host, forever.
+pub(crate) fn clean_staging() {
+    let _ = std::fs::remove_dir_all(staging_root());
 }
 
 /// Persistent "update in flight" marker on the PENDRIVE (portable root), pointing
@@ -245,7 +313,7 @@ pub fn artifact_present(root: &Path, e: &manifest::Entry) -> bool {
 ///     version while its on-disk siblings stay at the LOCAL version — a mismatched,
 ///     half-updated component set that may not even work together.
 pub(crate) fn local_for_plan(remote: &Manifest, sel: &Selection, root: &Path) -> Option<Manifest> {
-    let local = load_local()?;
+    let local = load_local_at(root)?;
     let missing: Vec<String> = remote
         .files
         .iter()
@@ -313,6 +381,26 @@ pub async fn check_and_predownload(up: Handle) {
             return;
         }
     };
+    // Product guard: never stage another product's manifest. Pool adoption checks
+    // the DRIVE's update.json (manifest_is_ours); this covers the remote side —
+    // including bootstrap, where no local manifest exists to cross-check against.
+    // Skipped when the build didn't bake a product id (bare-cargo/dev).
+    if !crate::EXPECTED_PRODUCT.is_empty()
+        && !remote.product.is_empty()
+        && remote.product != crate::EXPECTED_PRODUCT
+    {
+        crate::log(&format!(
+            "update: remote manifest is for product {:?}, this launcher is {:?} — refusing",
+            remote.product,
+            crate::EXPECTED_PRODUCT
+        ));
+        up.set(failed(format!(
+            "update server serves product {:?}, expected {:?}",
+            remote.product,
+            crate::EXPECTED_PRODUCT
+        )));
+        return;
+    }
     crate::log(&format!(
         "update: remote version {} (commit {}, built {}, {} files in manifest)",
         remote.version,
@@ -350,6 +438,7 @@ pub async fn check_and_predownload(up: Handle) {
             remote.version
         ));
         clear_pending_marker();
+        clean_staging(); // nothing pending — reclaim any stale staged deltas
         up.set(UpdateStatus {
             state: UpdateState::Idle,
             version: remote.version,
@@ -601,6 +690,55 @@ mod tests {
             update_url: String::new(),
             files,
         }
+    }
+
+    /// Lost/corrupt platforms.json on an established multi-platform drive must NOT
+    /// collapse to current-platform-only (the next diff would prune every other
+    /// platform off the USB) — the selection is rebuilt from what's on disk.
+    #[test]
+    fn selection_from_disk_keeps_present_platforms_and_features() {
+        let base = std::env::temp_dir().join(format!("planai-seltest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("components/mac-arm64")).unwrap();
+        std::fs::create_dir_all(base.join("components/linux-x64")).unwrap();
+
+        let feat = |path: &str, plats: &[&str], feature: Option<&str>| Entry {
+            feature: feature.map(String::from),
+            ..entry(path, "s", plats)
+        };
+        let m = man(
+            "1.0",
+            "abc",
+            vec![
+                feat("plan-ai.linux-x64.exe", &["linux-x64"], None),
+                feat("plan-ai.dmg", &["mac-arm64"], None),
+                feat("plan-ai.exe", &["win-x64"], None), // pruned platform: absent
+                feat(
+                    "components/linux-x64/hermes.squashfs",
+                    &["linux-x64"],
+                    Some("hermes"),
+                ),
+            ],
+        );
+        // linux + mac artifacts present; win fully pruned; hermes present.
+        for f in [
+            "plan-ai.linux-x64.exe",
+            "plan-ai.dmg",
+            "components/linux-x64/hermes.squashfs",
+        ] {
+            std::fs::write(base.join(f), b"x").unwrap();
+        }
+
+        let sel = selection_from_disk(&m, &base).expect("established drive reconstructs");
+        assert_eq!(sel.platforms, vec!["linux-x64", "mac-arm64"]);
+        assert_eq!(sel.features, vec!["hermes"]);
+
+        // A blank/foreign root reconstructs nothing → caller falls back to bootstrap.
+        let empty = base.join("nothing-here");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(selection_from_disk(&m, &empty).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// One test fn for every local_for_plan scenario: they all share the

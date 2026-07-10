@@ -36,10 +36,14 @@ pub fn run(up: &update::Updater, applying_text: &str, brand: &str) -> bool {
         applying_text,
         brand,
     );
-    let _ = std::fs::remove_file(journal_path(&root));
-    // The staged update is now on the drive — drop the pendrive "in flight" marker
-    // so the next launch doesn't try to re-apply it.
-    update::clear_pending_marker();
+    // Only a FULLY applied update clears the journal + the pendrive marker; a
+    // partial apply (some placements failed) keeps both so the next launch retries
+    // from the intact staging — the old manifest was kept, so the diff re-derives
+    // the same plan and the retry is idempotent.
+    if ok {
+        let _ = std::fs::remove_file(journal_path(&root));
+        update::clear_pending_marker();
+    }
     ok
 }
 
@@ -81,8 +85,12 @@ pub fn resume_if_interrupted(applying_text: &str, brand: &str) -> bool {
             crate::log("resuming staged update apply (from pendrive marker)");
             let sel = update::read_selection();
             let ok = apply_plan(&root, &staging, &remote, &sel, None, applying_text, brand);
-            let _ = std::fs::remove_file(&jp);
-            update::clear_pending_marker();
+            // Same contract as `run`: a partial apply keeps the markers + staging
+            // so the next launch retries; the drive stays on the old manifest.
+            if ok {
+                let _ = std::fs::remove_file(&jp);
+                update::clear_pending_marker();
+            }
             ok
         }
         _ => {
@@ -175,6 +183,11 @@ fn apply_plan(
         }
     }
 
+    // Placements that failed. A failure means "the drive still holds OLD content
+    // the heal can't see" (heal only detects MISSING artifacts), so any failure
+    // blocks the manifest commit below — the old manifest keeps the plan alive and
+    // the next launch retries from the intact staging.
+    let mut failures = 0usize;
     let me = std::env::current_exe().ok();
     for e in &plan.to_download {
         if !manifest::is_safe_path(&e.path) {
@@ -182,7 +195,22 @@ fn apply_plan(
         }
         let src = staging.join(&e.path);
         if !src.exists() {
-            crate::log(&format!("apply: staged file missing, skipping {}", e.path));
+            // Tolerated on the resume path (a selection change since staging). Safe
+            // only when nothing old sits at the destination — then the committed
+            // manifest's lie is a MISSING artifact, which the same-version heal
+            // re-downloads. Old content in place would persist silently → failure.
+            if update::artifact_present(root, e) {
+                crate::log(&format!(
+                    "apply: staged file missing and an old artifact is in place — will retry {}",
+                    e.path
+                ));
+                failures += 1;
+            } else {
+                crate::log(&format!(
+                    "apply: staged file missing, skipping {} (the heal re-fetches it)",
+                    e.path
+                ));
+            }
             continue;
         }
         if e.is_zip() {
@@ -191,9 +219,29 @@ fn apply_plan(
             match e.target.as_deref() {
                 Some(t) if manifest::is_safe_path(t) => {
                     let target = root.join(t);
-                    let _ = std::fs::remove_dir_all(&target);
-                    if let Err(err) = unpack_zip(&src, &target) {
-                        crate::log(&format!("apply: unzip {} -> {t} failed: {err}", e.path));
+                    // A failed wipe (a locked file on Windows) must NOT unpack over
+                    // the stale tree — files removed in the new version would
+                    // survive, mixed with new ones. Keep the old tree whole instead.
+                    match std::fs::remove_dir_all(&target) {
+                        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                            crate::log(&format!(
+                                "apply: wipe {t} failed ({err}) — keeping the old tree, will retry"
+                            ));
+                            failures += 1;
+                        }
+                        _ => {
+                            if let Err(err) = unpack_zip(&src, &target) {
+                                crate::log(&format!(
+                                    "apply: unzip {} -> {t} failed: {err}",
+                                    e.path
+                                ));
+                                failures += 1;
+                                // Leave the target EMPTY, not partial: an empty dir
+                                // reads as a missing artifact (the heal re-fetches),
+                                // a half-extracted one reads as present forever.
+                                let _ = std::fs::remove_dir_all(&target);
+                            }
+                        }
                     }
                 }
                 _ => crate::log(&format!(
@@ -205,6 +253,7 @@ fn apply_plan(
             let dest = root.join(&e.path);
             if let Err(err) = place_file(&src, &dest, e.sha256.as_deref(), e.exec, me.as_deref()) {
                 crate::log(&format!("apply: {} failed: {err}", e.path));
+                failures += 1;
             }
         }
         done += 1;
@@ -214,10 +263,17 @@ fn apply_plan(
 
     // Wipe target folders of pruned zip-components (another platform's, no longer
     // wanted) — their unpacked files aren't individually tracked, so a per-file
-    // delete can't reach them.
+    // delete can't reach them. A failed removal counts as a failure: once the new
+    // manifest commits, the pruned entry is gone from it and the wipe would never
+    // be staged again — the stale tree would squat on the drive forever.
     for d in &plan.to_wipe_dirs {
         if manifest::is_safe_path(d) {
-            let _ = std::fs::remove_dir_all(root.join(d));
+            if let Err(err) = std::fs::remove_dir_all(root.join(d)) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    crate::log(&format!("apply: wipe {d} failed: {err}"));
+                    failures += 1;
+                }
+            }
         }
         done += 1;
         tick(done, done_bytes, &mut splash, up, &mut next_log);
@@ -225,18 +281,37 @@ fn apply_plan(
 
     for p in &plan.to_delete {
         if manifest::is_safe_path(p) {
-            let _ = std::fs::remove_file(root.join(p));
+            if let Err(err) = std::fs::remove_file(root.join(p)) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    crate::log(&format!("apply: remove {p} failed: {err}"));
+                    failures += 1;
+                }
+            }
         }
         done += 1;
         tick(done, done_bytes, &mut splash, up, &mut next_log);
     }
     prune_empty_dirs(root, &plan.to_delete);
 
-    // Commit: write the new manifest last (the "done" marker).
-    let _ = std::fs::write(root.join("update.json"), remote.to_json_pretty());
     if let Some(s) = splash.take() {
         s.close();
     }
+    if failures > 0 {
+        // NO manifest commit: every placed file is whole-new (atomic), everything
+        // else is whole-old, and the OLD manifest keeps the delta alive — the kept
+        // journal/marker retries from the intact staging on the next launch.
+        crate::log(&format!(
+            "apply: {failures} item(s) failed — keeping the old manifest (version stays {}); \
+             the next launch retries from staging",
+            update::load_local_at(root)
+                .map(|m| m.version)
+                .unwrap_or_else(|| "<none>".into()),
+        ));
+        return false;
+    }
+
+    // Commit: write the new manifest last (the "done" marker).
+    let _ = std::fs::write(root.join("update.json"), remote.to_json_pretty());
     crate::log(&format!(
         "update applied: version {} (commit {}) — {} placed, {} removed",
         remote.version,
@@ -244,6 +319,14 @@ fn apply_plan(
         plan.to_download.len(),
         plan.to_delete.len(),
     ));
+    // The delta is on the drive; this staging (and any older commit's) is dead
+    // weight in the host cache now. Only sweep the managed staging area — a resume
+    // marker may point at a custom path.
+    if staging.parent() == Some(update::staging_root().as_path()) {
+        update::clean_staging();
+    } else {
+        let _ = std::fs::remove_dir_all(staging);
+    }
     true
 }
 
@@ -384,6 +467,85 @@ fn cleanup_orphans(root: &Path) {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn write_test_zip(path: &Path) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("app.txt", opts).unwrap();
+        w.write_all(b"new").unwrap();
+        w.finish().unwrap();
+    }
+
+    /// A failed unzip must (a) NOT commit the new manifest — the old one keeps the
+    /// delta alive so the next launch retries from staging — and (b) leave the
+    /// target EMPTY, never partial/stale, so the same-version heal sees it as
+    /// missing. A retry with a good archive then applies and commits.
+    #[test]
+    fn apply_zip_failure_keeps_old_manifest_and_wipes_target_then_retry_commits() {
+        let base = std::env::temp_dir().join(format!("planai-applyfail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let staging = base.join("staging");
+        std::fs::create_dir_all(root.join("components/win-x64/app")).unwrap();
+        std::fs::create_dir_all(staging.join("components/win-x64")).unwrap();
+
+        let entry = manifest::Entry {
+            path: "components/win-x64/app.zip".into(),
+            kind: "zip".into(),
+            sha256: Some("x".into()),
+            size: Some(1),
+            exec: false,
+            platforms: vec!["win-x64".into()],
+            target: Some("components/win-x64/app".into()),
+            feature: None,
+        };
+        let remote = Manifest {
+            schema: 1,
+            product: "p".into(),
+            version: "2.0".into(),
+            commit: "def".into(),
+            built_at: String::new(),
+            update_url: String::new(),
+            files: vec![entry],
+        };
+        let sel = manifest::Selection::new(vec!["win-x64".into()], vec![]);
+
+        // Stale content the update must replace + a corrupt staged archive.
+        std::fs::write(root.join("components/win-x64/app/STALE"), b"old").unwrap();
+        std::fs::write(staging.join("components/win-x64/app.zip"), b"not a zip").unwrap();
+
+        assert!(
+            !apply_plan(&root, &staging, &remote, &sel, None, "applying", "test"),
+            "failed unzip must fail the apply"
+        );
+        assert!(
+            !root.join("update.json").exists(),
+            "manifest must NOT commit on a failed placement"
+        );
+        let target = root.join("components/win-x64/app");
+        assert!(
+            std::fs::read_dir(&target)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(true),
+            "target must be left empty (missing to the heal), not stale/partial"
+        );
+
+        // Retry with a good archive (what the kept journal/marker does next launch).
+        write_test_zip(&staging.join("components/win-x64/app.zip"));
+        assert!(apply_plan(
+            &root, &staging, &remote, &sel, None, "applying", "test"
+        ));
+        assert_eq!(
+            std::fs::read_to_string(target.join("app.txt")).unwrap(),
+            "new"
+        );
+        assert!(root.join("update.json").exists(), "clean apply commits");
+        assert!(!staging.exists(), "staging is reclaimed after a full apply");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn unpack_zip_extracts_tree_and_wipe_is_clean() {
