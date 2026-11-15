@@ -43,6 +43,12 @@ pub struct Config {
     pub launch: Vec<toml::Value>,
     #[serde(default)]
     pub make: Option<Make>,
+    /// Named job pools: a pool caps how many of its edges ninja runs at once.
+    /// Consumers use this to bound memory-heavy packers whose guest RAM is host
+    /// RSS (the mac `.dmg` VM), so several multi-GiB packers cannot overrun a CI
+    /// container together. Absent ⇒ output is unchanged.
+    #[serde(default)]
+    pub pools: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -439,12 +445,28 @@ fn stamp(s: &str) -> String {
 
 /// Emit one `stamp`-rule edge.
 fn se(edges: &mut String, out: &str, deps: &[String], cmd: &str, desc: &str) {
+    se_pooled(edges, out, deps, cmd, desc, None);
+}
+
+/// `se` with a ninja `pool` assignment. The pool must be declared once in the file.
+fn se_pooled(
+    edges: &mut String,
+    out: &str,
+    deps: &[String],
+    cmd: &str,
+    desc: &str,
+    pool: Option<&str>,
+) {
     edges.push_str(&format!("build {}: stamp", stamp(out)));
     for d in deps {
         edges.push(' ');
         edges.push_str(d);
     }
-    edges.push_str(&format!("\n  cmd = {cmd}\n  desc = {desc}\n\n"));
+    edges.push_str(&format!("\n  cmd = {cmd}\n  desc = {desc}\n"));
+    if let Some(p) = pool {
+        edges.push_str(&format!("  pool = {p}\n"));
+    }
+    edges.push('\n');
 }
 
 /// Render the full ninja graph for `targets`. `loader_dir` is the scripts dir the
@@ -468,6 +490,10 @@ pub fn render(
     ));
     n.push_str("rule stamp\n  command = mkdir -p dist/.ninja && $cmd && touch $out\n  description = $desc\n\n");
     n.push_str("rule gen\n  command = $cmd\n  description = $desc\n\n");
+    for (name, depth) in &cfg.pools {
+        n.push_str(&format!("pool {name}\n  depth = {depth}\n\n"));
+    }
+
 
     let mut edges = String::new();
 
@@ -634,6 +660,18 @@ pub fn render(
     n
 }
 
+/// A component edge joins the `dmg` pool when the product declared one (`[pools] dmg = N`)
+/// and the packed artifact is a mac disk image: `mkDmg` runs a KVM VM whose whole guest RAM
+/// counts as host RSS, so several multi-GiB packers running at ninja's default width
+/// (cores+2) overrun a CI container. Without `[pools]` the graph is unchanged.
+fn comp_pool(pools: &BTreeMap<String, u32>, out: &str) -> Option<&'static str> {
+    if out.ends_with(".dmg") && pools.contains_key("dmg") {
+        Some("dmg")
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_component(
     edges: &mut String,
@@ -704,7 +742,14 @@ fn emit_component(
                 &format!("@loader/import-build-component.sh {store} {src_dir} {attr} {out}"),
                 loader_dir,
             );
-            se(edges, &sname, &deps, &cmd, c.desc.as_ref().unwrap());
+            se_pooled(
+                edges,
+                &sname,
+                &deps,
+                &cmd,
+                c.desc.as_ref().unwrap(),
+                comp_pool(&cfg.pools, &out),
+            );
             comp_stamps.push(stamp(&sname));
         }
         "target" => {
@@ -729,12 +774,13 @@ fn emit_component(
                     }
                     _ => comp_cmd(&attr, &out),
                 };
-                se(
+                se_pooled(
                     edges,
                     &sname,
                     &tail(Some(t)),
                     &cmd,
                     &fmt.desc.replace("{target}", t),
+                    comp_pool(&cfg.pools, &out),
                 );
                 comp_stamps.push(stamp(&sname));
             }
@@ -753,12 +799,13 @@ fn emit_component(
                 let attr = fmt.attr.replace("{key}", k);
                 let out = format!("dist/components/{}-{k}.{}", c.name, fmt.ext);
                 let sname = format!("comp-{}-{k}", c.name);
-                se(
+                se_pooled(
                     edges,
                     &sname,
                     &tail(None),
                     &comp_cmd(&attr, &out),
                     &fmt.desc.replace("{key}", k),
+                    comp_pool(&cfg.pools, &out),
                 );
                 comp_stamps.push(stamp(&sname));
             }
@@ -773,12 +820,13 @@ fn emit_component(
                 };
                 let sname = fmt.stamp.clone().unwrap();
                 let out = fmt.out.clone().unwrap();
-                se(
+                se_pooled(
                     edges,
                     &sname,
                     &tail(None),
                     &comp_cmd(&fmt.attr, &out),
                     &fmt.desc,
+                    comp_pool(&cfg.pools, &out),
                 );
                 comp_stamps.push(stamp(&sname));
             }
@@ -904,6 +952,92 @@ mod tests {
         assert!(!cfg.manifest.product.is_empty(), "product must be set");
         assert!(!cfg.targets.known.is_empty(), "at least one known target");
         assert!(!cfg.components.is_empty(), "at least one component");
+    }
+
+    /// Drop a top-level `[pools]` table, so a product that declares one can still prove the
+    /// graph it rendered before that table existed is byte-for-byte unchanged.
+    fn without_pools(txt: &str) -> String {
+        let mut out = String::new();
+        let mut skipping = false;
+        for line in txt.lines() {
+            let t = line.trim();
+            if t.starts_with('[') {
+                skipping = t == "[pools]";
+            }
+            if !skipping {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// `[pools]` caps how many of a pool's edges ninja runs at once. The memory-heavy mac
+    /// `.dmg` packers declare one (`dmg = 1`): each runs a KVM VM whose whole guest RAM is
+    /// host RSS, so at ninja's default width several multi-GiB VMs overrun a CI container
+    /// and get SIGKILLed (exit 137). A declared `dmg` pool must be emitted once and attached
+    /// to every `.dmg` component edge; with no `[pools]` the graph must stay unchanged.
+    #[test]
+    fn dmg_pool_bounds_packer_concurrency() {
+        let Some(root) = repo_root() else {
+            eprintln!("skipping: project tree not present");
+            return;
+        };
+        let txt = std::fs::read_to_string(root.join("loader.toml")).unwrap();
+        let parsed = parse(&txt).unwrap();
+        let Some(target) = parsed
+            .targets
+            .known
+            .iter()
+            .find(|t| parsed.os_of(t) == "mac")
+            .cloned()
+        else {
+            eprintln!("skipping: no mac target in this product's loader.toml");
+            return;
+        };
+        let (srcs, tree) = fs_src_fns(root.clone());
+        let f = SrcFns {
+            srcs: &srcs,
+            tree: &tree,
+        };
+        let render_txt = |t: &str| {
+            let cfg = parse(t).unwrap();
+            render(
+                &cfg,
+                std::slice::from_ref(&target),
+                "third_party/loader/scripts",
+                &f,
+                ".",
+            )
+        };
+
+        let plain = render_txt(&without_pools(&txt));
+        assert!(
+            !plain.contains("  pool = "),
+            "no [pools] declared ⇒ no edge may carry a pool"
+        );
+
+        let pooled_txt = format!("{}\n[pools]\ndmg = 1\n", without_pools(&txt));
+        let pooled = render_txt(&pooled_txt);
+        assert!(
+            pooled.contains("pool dmg\n  depth = 1\n"),
+            "declared pool must be emitted with its depth"
+        );
+        let mut dmg_edges = 0usize;
+        for block in pooled.split("\n\n") {
+            let pooled_edge = block.contains("  pool = dmg");
+            if pooled_edge {
+                assert!(
+                    block.contains(".dmg"),
+                    "a non-`.dmg` edge joined the dmg pool:\n{block}"
+                );
+                dmg_edges += 1;
+            }
+        }
+        assert!(
+            dmg_edges >= 2,
+            "expected the mac dmg components to join the pool, got {dmg_edges}"
+        );
     }
 
     /// Structural soundness of the rendered graph (robust — no dependency on a
