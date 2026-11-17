@@ -178,6 +178,12 @@ pub struct Step {
     #[serde(default)]
     pub src_tree: Vec<String>,
     pub desc: String,
+    /// Optional ninja job pool this step's stamp edge(s) join, so a memory-heavy leaf step
+    /// (an `npm ci` + vite frontend build, a portable-runtime wheel install) cannot run
+    /// alongside its peers and overrun a CI container's RAM. The pool must be declared in
+    /// `[pools]`; `Config::validate` enforces that.
+    #[serde(default)]
+    pub pool: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,6 +279,26 @@ pub fn parse(toml_str: &str) -> Result<Config, toml::de::Error> {
 }
 
 impl Config {
+    /// Reject a `[[step]].pool` that `[pools]` does not declare. Ninja would otherwise fail
+    /// at graph-load time with `unknown pool name`, which is far from the loader.toml line
+    /// that caused it. Every other pool reference is derived from `[pools]` itself, so the
+    /// step table is the only hand-written one that can drift.
+    pub fn validate(&self) -> Result<(), String> {
+        for s in &self.steps {
+            if let Some(pool) = &s.pool {
+                if !self.pools.contains_key(pool) {
+                    return Err(format!(
+                        "[[step]] \"{}\" names pool \"{pool}\", which [pools] does not declare \
+                         (declared: {:?})",
+                        s.name,
+                        self.pools.keys().collect::<Vec<_>>()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The `nix run <flake>#xtask --` command emitted into the Makefile + build.ninja. Honors
     /// an explicit `[make].xtask_cmd` override, else derives from `flake_ref` (the flake's
     /// location relative to REPO_ROOT, where make/ninja run — "." when the flake IS the root).
@@ -520,7 +546,14 @@ pub fn render(
         deps.extend(tree_all(&s.src_tree));
         let tgt = target.unwrap_or("");
         let cmd = cmd_resolve(&s.cmd, loader_dir).replace("{target}", tgt);
-        se(edges, &name, &deps, &cmd, &s.desc.replace("{target}", tgt));
+        se_pooled(
+            edges,
+            &name,
+            &deps,
+            &cmd,
+            &s.desc.replace("{target}", tgt),
+            s.pool.as_deref(),
+        );
     };
     let srcgroup = |name: &Option<String>| -> Vec<String> {
         match name {
@@ -954,8 +987,9 @@ mod tests {
         assert!(!cfg.components.is_empty(), "at least one component");
     }
 
-    /// Drop a top-level `[pools]` table, so a product that declares one can still prove the
-    /// graph it rendered before that table existed is byte-for-byte unchanged.
+    /// Drop a top-level `[pools]` table and any `[[step]].pool` key, so a product that
+    /// declares either can still prove the graph it rendered before pools existed is
+    /// byte-for-byte unchanged.
     fn without_pools(txt: &str) -> String {
         let mut out = String::new();
         let mut skipping = false;
@@ -964,7 +998,8 @@ mod tests {
             if t.starts_with('[') {
                 skipping = t == "[pools]";
             }
-            if !skipping {
+            let step_pool = t.starts_with("pool") && t.contains('=');
+            if !skipping && !step_pool {
                 out.push_str(line);
                 out.push('\n');
             }
@@ -1037,6 +1072,93 @@ mod tests {
         assert!(
             dmg_edges >= 2,
             "expected the mac dmg components to join the pool, got {dmg_edges}"
+        );
+    }
+
+    /// `[[step]].pool` bounds how many instances of a memory-heavy leaf step ninja runs at
+    /// once. The open-webui wheel (`npm ci` + vite build of 1598 svelte modules) and each
+    /// portable-runtime install are multi-GiB node/python processes; at ninja's default
+    /// width they overlap with the packers and each other and the kernel SIGKILLs the
+    /// largest one (job 8814: `build-openwebui.sh: line 26: 73167 Killed` at the 18 GiB
+    /// cgroup ceiling). A step that names a declared pool must attach it to every stamp
+    /// edge it expands to (per-target steps included); steps without `pool` stay unchanged.
+    #[test]
+    fn step_pool_bounds_heavy_steps() {
+        let Some(root) = repo_root() else {
+            eprintln!("skipping: project tree not present");
+            return;
+        };
+        let txt = std::fs::read_to_string(root.join("loader.toml")).unwrap();
+        let target = parse(&txt)
+            .unwrap()
+            .targets
+            .known
+            .first()
+            .expect("a known target")
+            .clone();
+
+        // One pooled single-instance step and one pooled per-target step, appended to the
+        // product's own loader.toml so the test tracks whatever graph this consumer emits.
+        let txt = format!(
+            "{}\n[pools]\nheavy = 1\n\
+             [[step]]\nname = \"pooledstep\"\ncmd = \"./scripts/noop.sh\"\ndesc = \"pooled\"\npool = \"heavy\"\n\
+             [[step]]\nname = \"perstep\"\nper = \"target\"\ncmd = \"./scripts/noop.sh\"\ndesc = \"per {target}\"\npool = \"heavy\"\n",
+            without_pools(&txt)
+        );
+        let cfg = parse(&txt).expect("loader.toml with a step pool parses");
+        let (srcs, tree) = fs_src_fns(root.clone());
+        let f = SrcFns {
+            srcs: &srcs,
+            tree: &tree,
+        };
+        let g = render(
+            &cfg,
+            std::slice::from_ref(&target),
+            "third_party/loader/scripts",
+            &f,
+            ".",
+        );
+
+        assert!(
+            g.contains("pool heavy\n  depth = 1\n"),
+            "declared pool must be emitted with its depth"
+        );
+        let block_for = |out: &str| -> String {
+            let needle = format!("build dist/.ninja/{out}.stamp:");
+            let start = g
+                .find(&needle)
+                .unwrap_or_else(|| panic!("no edge for {out}"));
+            let rest = &g[start..];
+            rest.split("\n\n").next().unwrap().to_string()
+        };
+        let pooled = block_for("pooledstep");
+        assert!(
+            pooled.contains("  pool = heavy"),
+            "a pooled step must join its pool:\n{pooled}"
+        );
+        let per = block_for(&format!("perstep-{target}"));
+        assert!(
+            per.contains("  pool = heavy"),
+            "every per-target instance of a pooled step must join its pool:\n{per}"
+        );
+        assert!(
+            !block_for("app").contains("  pool = "),
+            "a step that declares no pool must not join one"
+        );
+
+        // A pool name that `[pools]` does not declare is a config error, not a ninja
+        // "unknown pool name" at build time.
+        let bad = format!(
+            "{}\n[[step]]\nname = \"bad\"\ncmd = \"./scripts/noop.sh\"\ndesc = \"bad\"\npool = \"heavy\"\n",
+            without_pools(&txt)
+        );
+        let bad_cfg = parse(&bad).expect("parses; validation is a separate step");
+        let err = bad_cfg
+            .validate()
+            .expect_err("an undeclared step pool must be rejected");
+        assert!(
+            err.contains("heavy"),
+            "the error must name the undeclared pool, got: {err}"
         );
     }
 

@@ -179,6 +179,8 @@ fn load_cfg() -> Result<(Config, PathBuf)> {
     let txt =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let cfg = loader_engine::parse(&txt).with_context(|| format!("parsing {}", path.display()))?;
+    cfg.validate()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     Ok((cfg, root))
 }
 
